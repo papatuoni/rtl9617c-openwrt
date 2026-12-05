@@ -89,7 +89,22 @@ jobs:
             python3-setuptools rsync swig unzip zlib1g-dev file wget curl \
             ca-certificates ccache cmake ninja-build pkg-config libelf-dev \
             libglib2.0-dev libfdt-dev liblzma-dev libzstd-dev libtool \
-            automake autoconf texinfo nodejs npm
+            automake autoconf texinfo nodejs npm \
+            lld llvm
+
+          # rtl9617c-wfo 的 firmware/Makefile 从源码链接 pe-radio.bin，
+          # 要求 PATH 里存在 clang / ld.lld / llvm-objcopy（候选名末尾为无版本号形式）。
+          # GitHub runner 默认只装了 clang，缺 lld 与 llvm-objcopy。
+          for t in clang ld.lld llvm-objcopy; do
+            if ! command -v "$t" >/dev/null 2>&1; then
+              v=$(ls -1 /usr/bin/${t}-* /usr/lib/llvm-*/bin/$t 2>/dev/null | sort -V | tail -1)
+              [ -n "$v" ] && sudo ln -sf "$v" "/usr/local/bin/$t"
+            fi
+          done
+          for t in clang ld.lld llvm-objcopy; do
+            command -v "$t" >/dev/null || { echo "::error::$t 缺失，rtl9617c-wfo firmware 必挂"; exit 1; }
+            printf '[DIY] %-14s -> %s\n' "$t" "$(command -v "$t")"
+          done
 
       - name: 缓存 dl / ccache
         uses: actions/cache@v4
