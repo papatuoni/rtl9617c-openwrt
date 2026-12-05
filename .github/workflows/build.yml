@@ -1,0 +1,134 @@
+name: Build TYFZA1 2.5G DIY (rtl9617c-openwrt)
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '填已存在 tag 名则发 Release；留空只出 artifact'
+        required: false
+        default: ''
+      jobs:
+        description: 'make 并行数（OOM 就调小）'
+        required: false
+        default: '4'
+      build_only:
+        description: 'true = 只编译不发 Release'
+        required: false
+        default: 'false'
+      lan_ip:
+        description: 'LAN 管理地址'
+        required: false
+        default: '192.168.2.1'
+      dhcp_ports:
+        description: '做 DHCP 客户端并归入 wan 区的物理口（空格分隔）'
+        required: false
+        default: 'lan1 lan2'
+      default_theme:
+        description: '默认主题（carbon / vantage；两个都编进去）'
+        required: false
+        default: 'carbon'
+
+concurrency:
+  group: tyfza1-diy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 420
+    env:
+      TZ: Asia/Shanghai
+      MAKE_JOBS: ${{ github.event.inputs.jobs || '4' }}
+      DIY_LAN_IP: ${{ github.event.inputs.lan_ip || '192.168.2.1' }}
+      DIY_DHCP_PORTS: ${{ github.event.inputs.dhcp_ports || 'lan1 lan2' }}
+      DIY_DEFAULT_THEME: ${{ github.event.inputs.default_theme || 'carbon' }}
+    steps:
+      - name: 腾磁盘
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost "$AGENT_TOOLSDIRECTORY" || true
+          sudo apt-get clean || true
+          df -h /
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: 打印基准 sha 与口径
+        run: |
+          echo "HEAD          = $(git rev-parse HEAD)"
+          echo "REF           = ${{ github.ref }}"
+          echo "LAN_IP        = $DIY_LAN_IP"
+          echo "DHCP_PORTS    = $DIY_DHCP_PORTS"
+          echo "DEFAULT_THEME = $DIY_DEFAULT_THEME"
+          git log -1 --format='%h %ad %s' --date=iso
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang flex bison g++ gawk gcc-multilib g++-multilib \
+            gettext git libncurses-dev libssl-dev python3 python3-dev \
+            python3-setuptools rsync swig unzip zlib1g-dev file wget curl \
+            ca-certificates ccache cmake ninja-build pkg-config libelf-dev \
+            libglib2.0-dev libfdt-dev liblzma-dev libzstd-dev libtool \
+            automake autoconf texinfo nodejs npm
+
+      - name: 缓存 dl / ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            dl
+            ~/.cache/ccache
+          key: ${{ runner.os }}-tyfza1-diy-${{ hashFiles('feeds.conf.default', '.github/config/tyfza1.diffconfig') }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-tyfza1-diy-
+
+      - name: DIY 落地（6 类插件 / 网络口径 / 包复核）
+        run: bash .github/scripts/diy-setup.sh
+
+      - name: 预下载源码包
+        run: make download -j"$MAKE_JOBS" V=s || make download -j1 V=s
+
+      - name: 编译
+        run: |
+          make -j"$MAKE_JOBS" V=s
+          ccache -s || true
+
+      - name: 收集产物 + 硬校验 + SHA256
+        run: |
+          set -e
+          mkdir -p out
+          cp -v bin/targets/rtl9617c/generic/*.itb out/ 2>/dev/null || true
+          ls -lh out/
+          test -n "$(ls out/*-squashfs-sysupgrade.itb 2>/dev/null)" || {
+            echo "::error::没有 *-squashfs-sysupgrade.itb"; exit 1; }
+          (cd out && sha256sum * > SHA256SUMS)
+          cat out/SHA256SUMS
+
+      - name: 上传 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tyfza1-2p5g-diy-${{ github.ref_name }}-${{ github.sha }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: 发布 Release
+        if: |
+          (startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != '')
+          && github.event.inputs.build_only != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          gh release create "$TAG" out/* \
+            --title "TYFZA1 2.5G DIY $TAG" \
+            --notes "rtl9617c-openwrt + papatuoni/smartdns(Web UI) + papatuoni Carbon + Vantage + OpenClash + TurboACC + DDNS；LAN $DIY_LAN_IP，$DIY_DHCP_PORTS 为 DHCP 客户端归入 wan 区。产物 sysupgrade.itb，须经 U-Boot Web Failsafe 192.168.0.1（1GE 口）刷入，不能从旧 PonWRT sysupgrade 升级。" \
+            --clobber

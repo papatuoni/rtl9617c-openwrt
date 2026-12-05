@@ -1,0 +1,54 @@
+#!/bin/sh
+# TYFZA1 首次启动网络配置
+#  - LAN 管理地址 192.168.2.1
+#  - lan1 / lan2 从 br-lan 摘出，作为 DHCP 客户端，归入 wan 防火墙区
+#  - carbon / vantage 都装了，这里明确默认主题
+# 本文件不含任何 smartdns 运行时配置（bind / server / domain-rules / group）。
+LAN_IP="__DIY_LAN_IP__"
+DHCP_PORTS="__DIY_DHCP_PORTS__"
+DEFAULT_THEME="__DIY_DEFAULT_THEME__"
+
+uci -q set network.lan.ipaddr="$LAN_IP"
+uci -q commit network
+
+# 1) 从 br-lan 的 ports 里摘掉这些物理口
+i=0
+while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
+    [ "$(uci -q get network.@device[$i].name)" = "br-lan" ] && {
+        for p in $DHCP_PORTS; do uci -q del_list "network.@device[$i].ports=$p"; done
+    }
+    i=$((i+1))
+done
+
+# 2) 每个口建一个 DHCP 客户端接口（metric 依次递增）
+m=10
+for p in $DHCP_PORTS; do
+    uci -q set "network.$p=interface"
+    uci -q set "network.$p.device=$p"
+    uci -q set "network.$p.proto=dhcp"
+    uci -q set "network.$p.metric=$m"
+    m=$((m+10))
+done
+
+# 3) 加入 wan 防火墙区（按 name 找，不写死 zone 下标）
+i=0
+while uci -q get "firewall.@zone[$i]" >/dev/null 2>&1; do
+    [ "$(uci -q get firewall.@zone[$i].name)" = "wan" ] && {
+        for p in $DHCP_PORTS; do uci -q add_list "firewall.@zone[$i].network=$p"; done
+    }
+    i=$((i+1))
+done
+
+uci -q commit network
+uci -q commit firewall
+
+# 4) 两个主题共存时明确默认（Vantage 自带 30_* 会注册，不覆盖管理员后续选择）
+case "$DEFAULT_THEME" in
+    carbon)  BASE="/luci-static/carbon" ;;
+    vantage) BASE="/luci-static/vantage" ;;
+    *)       BASE="/luci-static/carbon" ;;
+esac
+[ -d "/www$BASE" ] && uci -q set luci.main.mediaurlbase="$BASE" && uci -q commit luci
+
+# 512M / Swap=0 是常态不是故障；不建 swap、不装 zram。
+exit 0
