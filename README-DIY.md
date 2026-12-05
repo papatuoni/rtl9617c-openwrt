@@ -96,7 +96,7 @@ workflow：ubuntu-22.04 / 420 min / 腾磁盘 / apt 依赖（含 nodejs npm）/ 
 
 ## 六、未核实 / 风险（不拿推测当结论）
 
-1. **TurboACC 已按 0_build.txt 实锤改掉**（见下节「云编译首次失败复盘」）：`add_turboacc.sh` 注入的 `hack-6.18/952` 与树自带 `pending-6.18/671` 上下文冲突，会让 `kernel-headers` 直接崩。默认 `lite` 不注入任何内核补丁；`full` 模式保留但明确会挂，等上游适配 6.18.64 再切。
+1. **kernel-headers 的真正根因已从源码坐实**（见第七、八节）：树**自带**的 `hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch` 与 linux-6.18.64 上下文不匹配，且它加的代码全在 `CONFIG_NF_CONNTRACK_CHAIN_EVENTS` 的 `#ifdef` 里、该符号在 `config-6.18` 里是 `is not set` —— 死补丁。脚本第 0 节直接删掉它，零功能影响。`DIY_TURBOACC_MODE=lite` 只是不再额外注入第二个 952 和覆盖防火墙栈。
 2. **smartdns-ui**：改 git 源码源 + ImmortalWrt Makefile + rust-bindgen 的组合在沙盒**没有工具链验证过**，只做了静态校验。`Download/smartdns-webui` 的固定 `MIRROR_HASH` 已改成 `skip`，绕开镜像 404/403；`make download` 加三次重试。真还挂就把 workflow input `smartdns_ui` 设 `0`，先编通其余 5 类插件。
 3. **Vantage 包目录**：仓库 `v1.3.1` 顶层有 `luci-theme-vantage/` 与 `luci-app-vantage/`（含 Makefile），脚本 cp 到 `package/` 并把 `include ../../luci.mk` 改成绝对路径；若该 tag 结构变了会 warn
 4. **DDNS / TurboACC 的 INCLUDE_* 符号**随 feeds 版本可能改名，只硬卡主包，INCLUDE_* 不硬卡
@@ -106,23 +106,32 @@ workflow：ubuntu-22.04 / 420 min / 腾磁盘 / apt 依赖（含 nodejs npm）/ 
 
 ---
 
-## 七、云编译首次失败复盘（0_build.txt，2026-12-05 11:48–12:13）
+## 七、两次失败复盘（11:48 与 12:53 两份 0_build.txt）
 
-grep 出来的 `Error` 里，**只有最后一组让 `world` 终止**：
+两份日志的错误分布几乎逐行相同，`world` 都终结于同一组：
 
 ```
-12:13:56  Applying .../target/linux/generic/pending-6.18/671-net-provide-defines-for-_POLICY_FAILED...
-          Hunk #2 FAILED at 76   (include/net/netfilter/nf_conntrack_ecache.h)
-          Hunk #2 FAILED at 92   (include/net/netns/conntrack.h)
-          Hunk #3/#4 FAILED      (net/netfilter/nf_conntrack_ecache.c)
-          Hunk #2/#3 FAILED      (net/netfilter/nf_conntrack_netlink.c)
-          make[3]: *** [.../linux-6.18.64/.prepared] Error 1
-          make: *** [.../toplevel.mk:274: world] Error 2
+Applying .../pending-6.18/671-net-provide-defines-for-_POLICY_FAILED-until-all-cod.patch
+Hunk #2 FAILED at 76   (include/net/netfilter/nf_conntrack_ecache.h.rej)
+Hunk #2 FAILED at 92   (include/net/netns/conntrack.h.rej)
+Hunk #3/#4 FAILED      (net/netfilter/nf_conntrack_ecache.c.rej)
+Hunk #2/#3 FAILED      (net/netfilter/nf_conntrack_netlink.c.rej)
+make[3]: *** [.../linux-6.18.64/.prepared] Error 1  → world Error 2
 ```
 
-`add_turboacc.sh` 往 `target/linux/generic/hack-6.18/` 塞了 `952-add-net-conntrack-events-support-multiple-registrant.patch`；OpenWrt 的补丁顺序是 **hack-\* 先于 pending-\***，952 改掉的正是上面四个文件，于是后打的 671 上下文全对不上。它还 `cp -RT` 覆盖了 `firewall4` / `libnftnl` / `nftables`，同样不适配 6.18 主树。
+**这行 671 是假线索**：它只是因为补丁文件名里含 `_POLICY_FAILED` 才被 `grep ...|FAIL` 抓到。671 实际改的是 `include/uapi/linux/{fib_rules,icmpv6,rtnetlink}.h` 三个 uapi 头文件，日志里没有任何 uapi 的 `.rej`，它是通过的。真正报 hunk 失败的是**没被 grep 抓到**的那行 `Applying .../hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch`。
 
-**修复**：默认 `DIY_TURBOACC_MODE=lite` —— 只把 `luci-app-turboacc` 包从仓库顶层 `cp` 进 `package/turboacc`，不跑脚本、不注入任何内核补丁、不替换网络栈；同时把 `INCLUDE_NFT_FULLCONE` 和三个 `INCLUDE_SHORTCUT_FE*` 关掉（这些才依赖 952/953/`kmod-nft-fullcone`），保留 `INCLUDE_BBR_CCA` + `INCLUDE_OFFLOADING`（`kmod-tcp-bbr` / `kmod-nft-offload` 都是内核自带）。**TurboACC 界面与加速都在，少的只有 fullcone。**
+沙盒把树（`5690876`）拆开读了，坐实三件事：
+
+| 事实 | 证据 |
+|---|---|
+| 树**自带**那个 952 补丁 | `target/linux/generic/hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch` |
+| 它改的正是报错的四个文件 | diff 头列出 `nf_conntrack_ecache.h` / `netns/conntrack.h` / `nf_conntrack_ecache.c` / `nf_conntrack_netlink.c` |
+| 它在这棵树上是死代码 | 全文新增代码都包在 `#ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS`，而 `target/linux/generic/config-6.18:4725` 是 `# CONFIG_NF_CONNTRACK_CHAIN_EVENTS is not set` |
+
+所以**即使完全不跑 TurboACC、不装任何插件**，这棵树 + linux-6.18.64 也会在 kernel-headers 挂在这里。上一版 H 把锅全甩给 `add_turboacc.sh` 是误判，lite 模式因此修不好 —— 这解释了为什么第二份日志依旧失败。
+
+**修复（第八节）**：编译前把树自带的 952 直接从 `hack-6.18/` 删掉。`lite` 模式仍保留（不额外注入 952、不覆盖 firewall4），`INCLUDE_NFT_FULLCONE` / 三个 `INCLUDE_SHORTCUT_FE*` 仍关（避免引入需要 952/953 的依赖），`BBR_CCA` + `OFFLOADING` 保留。**TurboACC 界面与加速都在，少的只有 fullcone。**
 
 另外这些**不用管**：
 
@@ -144,10 +153,44 @@ rm -rf package/turboacc
 
 CI runner 每次全新 clone，不用清。
 
-**用法**：直接 `git apply H-修复6.18内核补丁冲突.patch` 覆盖原三个文件，或在 Actions 手动跑时确认 `turboacc_mode=lite`、`smartdns_ui=1`。要 fullcone 得等 TurboACC 上游把 952 适配到 6.18.64，或者手工改那 7 个 hunk（不推荐）。
+---
+
+## 八、I 补丁（这次的修复）
+
+改动只在 `.github/scripts/diy-setup.sh`：新增**第 0 节**，在所有 feeds / clone / defconfig 之前执行
+
+```bash
+rm -f target/linux/generic/hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch \
+      target/linux/generic/hack-6.18/952-add-net-conntrack-events-support-multiple-registrant.patch
+find target/linux/generic/hack-6.18 -maxdepth 1 -name '952-*conntrack*' -type f -delete
+```
+
+并做硬检查：仍存在就 `die`，不会静默出个必挂的构建。`full` 模式跑完 `add_turboacc.sh` 后会再清一次注入的 952。
+
+**用法（二选一）**
+
+```bash
+# 已 apply 过 H → 增量
+cd rtl9617c-openwrt
+git apply I-修复树自带952补丁.patch
+git add .github README-DIY.md && git commit -m "fix: 移除树自带失效 952 内核补丁" && git push origin refactor
+
+# 或：不管之前有没有 apply，直接用全量 zip 里 5 个文件按原路径覆盖上传
+```
+
+**怎么确认它真进了 CI**（不用等编译结束）：Actions 日志开头应出现
+
+```
+[DIY] 已移除失效内核补丁: target/linux/generic/hack-6.18/952-net-conntrack-...
+[DIY] kernel-headers 前置检查通过：hack-6.18 无 952 conntrack 补丁
+```
+
+没出现 = 推的还是旧脚本（本地 `git apply` 后没 `git add`/`commit`/`push`，或 tag 打在旧 commit 上）。上一份 12:53 日志里 smartdns-webui 仍报一串镜像 404/403，基本说明 H 当时也没进 CI —— 这次务必按上面的打印核对。
+
+CI runner 每次全新 clone，本地 `git checkout -- target/linux/generic` 不用做。要 fullcone 得等 TurboACC 上游把 952 适配到 6.18.64，或者手工改那 7 个 hunk（不推荐）。
 
 ---
 
-## 八、边界
+## 九、边界
 
 BL2 / 颗粒 / 1G 不受上层换系统影响：原厂 BL2 原生支持 8Gb、ZQ 是硬件闭环零补救，装回 W634GU6QB-11 就是 512M 正常机。第一次刷这套当验证跑。

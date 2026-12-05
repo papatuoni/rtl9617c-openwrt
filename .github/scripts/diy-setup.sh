@@ -61,6 +61,53 @@ info "TurboACC  : ${DIY_TURBOACC_MODE} 模式"
 info "smartdns  : ${SMARTDNS_REPO}@${SMARTDNS_REF} = ${SMARTDNS_SHA}（Web UI=${DIY_SMARTDNS_UI}）"
 info "carbon    : ${CARBON_REPO}@${CARBON_REF} = ${CARBON_SHA}"
 
+# ============================================================ 0. 清掉树自带的失效内核补丁（必须最先做）
+# 0_build.txt 83582-83612 真正崩的是这个【树自带】补丁，不是 TurboACC：
+#   target/linux/generic/hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch
+# 它改 6 个文件：
+#   include/net/netfilter/nf_conntrack_ecache.h   ← Hunk #2 FAILED at 76
+#   include/net/netns/conntrack.h                 ← Hunk #2 FAILED at 92
+#   net/netfilter/nf_conntrack_ecache.c           ← Hunk #3/#4 FAILED
+#   net/netfilter/nf_conntrack_netlink.c          ← Hunk #2/#3 FAILED
+# 与 linux-6.18.64 源码上下文对不上 → kernel-headers Error 1 → world Error 2。
+# 而它加的全部代码都包在 #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS 里，
+# 但 target/linux/generic/config-6.18 里是「# ... is not set」——
+# 也就是说这补丁在这棵树上根本是死代码，删掉零功能影响。
+#
+# 日志里那行 "Applying .../pending-6.18/671-..._POLICY_FAILED..." 只是因为
+# 补丁文件名里含 FAILED 被 grep 抓到，671 改的是 uapi 三个头文件，没报 .rej，
+# 它是通过的；真正的 hunk 失败属于 952（那行 Applying 不含 FAIL 没被抓出来）。
+#
+# 两个都清：树自带的 952-net-*，以及 TurboACC full 模式会注入的 952-add-*。
+if [ "$DRY" != 1 ]; then
+    P952_DIR="target/linux/generic/hack-6.18"
+    if [ -d "$P952_DIR" ]; then
+        for f in \
+            "$P952_DIR/952-net-conntrack-events-support-multiple-registrant.patch" \
+            "$P952_DIR/952-add-net-conntrack-events-support-multiple-registrant.patch"
+        do
+            if [ -f "$f" ]; then
+                rm -f "$f"
+                info "已移除失效内核补丁: $f"
+            fi
+        done
+        # 兜底：任何 952 conntrack 前缀都清掉，避免 fork 里换过文件名
+        while IFS= read -r p; do
+            [ -z "$p" ] && continue
+            warn "额外移除 952 系列补丁: $p"
+            rm -f "$p"
+        done < <(find "$P952_DIR" -maxdepth 1 -name '952-*conntrack*' -type f -print 2>/dev/null || true)
+        if find "$P952_DIR" -maxdepth 1 -name '952-*conntrack*' -type f -print -quit 2>/dev/null | grep -q .; then
+            die "hack-6.18 里仍有 952 conntrack 补丁，kernel-headers 必挂"
+        fi
+    else
+        warn "未找到 $P952_DIR（树结构变了？）；跳过清理，但请确认没有 952 conntrack 补丁"
+    fi
+    info "kernel-headers 前置检查通过：hack-6.18 无 952 conntrack 补丁"
+else
+    info "DRY-RUN：跳过 952 补丁清理"
+fi
+
 # ============================================================ 1. feeds
 if ! grep -q '^src-git small ' feeds.conf.default; then
     SMALL_SHA="$(timeout 30 git ls-remote https://github.com/kenzok8/small.git HEAD 2>/dev/null | cut -f1 || true)"
@@ -208,19 +255,14 @@ else
 fi
 
 # ============================================================ 4. TurboACC
-# ⚠ 0_build.txt 83568-83598 的终止原因：add_turboacc.sh 会往
-#   target/linux/generic/hack-6.18/ 塞 952-add-net-conntrack-events-support-
-#   multiple-registrant.patch，并替换 firewall4 / libnftnl / nftables。
-#   OpenWrt 应用顺序是 hack-* 先于 pending-*，952 改过的
-#     include/net/netfilter/nf_conntrack_ecache.h
-#     include/net/netns/conntrack.h
-#     net/netfilter/nf_conntrack_ecache.c
-#     net/netfilter/nf_conntrack_netlink.c
-#   正是这棵树自带 pending-6.18/671-net-provide-defines-for-_POLICY_FAILED-...
-#   的上下文，于是 671 的 7 个 hunk 全 FAILED → kernel-headers → world Error 2。
+# 更正归因：kernel-headers 崩掉的主因是【树自带】的
+#   hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch
+# （见第 0 节，已在最前面清掉），不是 add_turboacc.sh，也不是 671。
+# add_turboacc.sh 会额外塞一个 952-add-* 并覆盖 firewall4/libnftnl/nftables，
+# 在 6.18 主树上同样不适配，所以 full 模式仍会挂；lite 模式不跑它。
 #
 # lite 模式：只把 luci-app-turboacc 包放进源码树，不跑脚本、不注入任何内核
-# 补丁、不替换 firewall4。关掉 INCLUDE_NFT_FULLCONE 与三个 SHORTCUT_FE（它们
+# 补丁、不替换防火墙栈。关掉 INCLUDE_NFT_FULLCONE 与三个 SHORTCUT_FE（它们
 # 才依赖 952/953/nft-fullcone），保留 BBR_CCA + OFFLOADING（kmod-tcp-bbr /
 # kmod-nft-offload 都是内核自带，不需要补丁）。TurboACC 界面与加速都在。
 if [ "$DIY_TURBOACC_MODE" = "full" ]; then
@@ -232,6 +274,9 @@ if [ "$DIY_TURBOACC_MODE" = "full" ]; then
             bash /tmp/add_turboacc.sh --no-sfe || warn "add_turboacc.sh 执行有报错"
             rm -f /tmp/add_turboacc.sh
         fi
+        # 脚本会重新注入 952-add-*；再清一次，否则 kernel-headers 照样挂
+        find target/linux/generic/hack-6.18 -maxdepth 1 -name '952-*conntrack*' -type f -delete 2>/dev/null || true
+        warn "full 模式已清除注入的 952，但 firewall4/libnftnl/nftables 仍被覆盖，后续可能另有报错"
     fi
 else
     if [ "$DRY" != 1 ]; then
@@ -241,9 +286,9 @@ else
             die "turboacc 仓库里没有 luci-app-turboacc/Makefile"
         cp -r /tmp/turboacc-lite/luci-app-turboacc package/turboacc
         rm -rf /tmp/turboacc-lite
-        # 确认没有把任何内核补丁带进树
-        if find target/linux/generic/hack-6.18 -name '952-add-net-conntrack*' -print -quit 2>/dev/null | grep -q .; then
-            die "hack-6.18 里仍有 TurboACC 的 952 补丁（本地跑过 full 模式？先 git checkout -- target/linux/generic）"
+        # 确认没有把任何 952 conntrack 补丁带进树（树自带的已在第 0 节清掉）
+        if find target/linux/generic/hack-6.18 -name '952-*conntrack*' -print -quit 2>/dev/null | grep -q .; then
+            die "hack-6.18 里仍有 952 conntrack 补丁，kernel-headers 必挂"
         fi
         info "TurboACC lite 就位：LuCI + BBR + flow offload（无内核补丁、无 fullcone、无 SFE）"
     else
