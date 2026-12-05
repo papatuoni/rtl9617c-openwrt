@@ -41,6 +41,10 @@ IMM_LUCI_SHA="17f97c0bec190e18d4884ab8204f63c64981edd7"
 DIY_LAN_IP="${DIY_LAN_IP:-192.168.2.1}"
 DIY_DHCP_PORTS="${DIY_DHCP_PORTS:-lan1 lan2}"      # 这两个口做 DHCP 客户端
 DIY_DEFAULT_THEME="${DIY_DEFAULT_THEME:-carbon}"     # carbon / vantage
+# lite = 只装 LuCI 包，不注入任何内核补丁（6.18 树唯一能编通的方式）
+# full = 跑 add_turboacc.sh（会塞 hack-6.18/952，必挂 kernel-headers，仅留作以后适配）
+DIY_TURBOACC_MODE="${DIY_TURBOACC_MODE:-lite}"
+DIY_SMARTDNS_UI="${DIY_SMARTDNS_UI:-1}"             # 0 = 不编 Web 仪表盘（先编通其余）
 
 info() { printf '\033[1;32m[DIY]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[WARN]\033[0m %s\n' "$*" >&2; }
@@ -53,7 +57,8 @@ info "源码 HEAD : $(git rev-parse HEAD 2>/dev/null || echo '非 git 树')"
 info "机型      : tianyi_tyfza1_2p5g（4GE 版此树无 device）"
 info "LAN       : ${DIY_LAN_IP}；${DIY_DHCP_PORTS} = DHCP 客户端 + wan 区"
 info "默认主题  : ${DIY_DEFAULT_THEME}（carbon 与 vantage 都编进去）"
-info "smartdns  : ${SMARTDNS_REPO}@${SMARTDNS_REF} = ${SMARTDNS_SHA}（+ Web 仪表盘）"
+info "TurboACC  : ${DIY_TURBOACC_MODE} 模式"
+info "smartdns  : ${SMARTDNS_REPO}@${SMARTDNS_REF} = ${SMARTDNS_SHA}（Web UI=${DIY_SMARTDNS_UI}）"
 info "carbon    : ${CARBON_REPO}@${CARBON_REF} = ${CARBON_SHA}"
 
 # ============================================================ 1. feeds
@@ -138,6 +143,12 @@ if [ "$DRY" != 1 ]; then
         rm -rf ./dl/smartdns*.git ./dl/smartdns-*.tar* 2>/dev/null || true
         info "smartdns 源码 -> ${SMARTDNS_REPO}@${SMARTDNS_SHA}"
 
+        # smartdns-webui 的 Download 段带固定 MIRROR_HASH，CI 上会先试 OpenWrt 镜像，
+        # 镜像常回 404/403 然后 curl 下载到一半断掉（0_build.txt 7135 行那个 tar.zst）。
+        # 改成 skip：不再走镜像校验，直接按 PROTO:=git 从 GitHub clone 后本地打包。
+        # 注意只匹配行首缩进的 MIRROR_HASH，不会误伤主源码的 PKG_MIRROR_HASH:=skip。
+        sed -i -E 's|^([[:space:]]*)MIRROR_HASH:=.*|\1MIRROR_HASH:=skip|' "$SD_MK"
+
         # smartdns-ui 需要 rust-bindgen（官方 feeds 没有，从 ImmortalWrt 取）
         rm -rf /tmp/imm-bg && mkdir -p /tmp/imm-bg
         if curl -fsSL --retry 2 --max-time 180 \
@@ -196,24 +207,48 @@ else
     info "DRY-RUN：跳过 OpenClash clone"
 fi
 
-# ============================================================ 4. TurboACC（用户要求装回）
-if [ "$DRY" != 1 ]; then
-    rm -rf package/turboacc
-    if curl -fsSL --retry 2 --max-time 120 "$TURBOACC_SCRIPT" -o /tmp/add_turboacc.sh 2>/dev/null \
-       && [ -s /tmp/add_turboacc.sh ]; then
-        bash /tmp/add_turboacc.sh --no-sfe || warn "add_turboacc.sh 执行有报错"
-        rm -f /tmp/add_turboacc.sh
-    else
-        warn "add_turboacc.sh 下载失败"
-    fi
-    if [ ! -d package/turboacc ]; then
-        warn "package/turboacc 未生成 —— 新树 6.18 的 firewall4/nftables 路径可能与脚本不匹配"
-        warn "CI 后面的包复核会明确报错；到时候把 V=s 日志贴来改装载方式"
-    else
-        info "TurboACC 已装载（--no-sfe：BBR + flow offload + fullcone）"
+# ============================================================ 4. TurboACC
+# ⚠ 0_build.txt 83568-83598 的终止原因：add_turboacc.sh 会往
+#   target/linux/generic/hack-6.18/ 塞 952-add-net-conntrack-events-support-
+#   multiple-registrant.patch，并替换 firewall4 / libnftnl / nftables。
+#   OpenWrt 应用顺序是 hack-* 先于 pending-*，952 改过的
+#     include/net/netfilter/nf_conntrack_ecache.h
+#     include/net/netns/conntrack.h
+#     net/netfilter/nf_conntrack_ecache.c
+#     net/netfilter/nf_conntrack_netlink.c
+#   正是这棵树自带 pending-6.18/671-net-provide-defines-for-_POLICY_FAILED-...
+#   的上下文，于是 671 的 7 个 hunk 全 FAILED → kernel-headers → world Error 2。
+#
+# lite 模式：只把 luci-app-turboacc 包放进源码树，不跑脚本、不注入任何内核
+# 补丁、不替换 firewall4。关掉 INCLUDE_NFT_FULLCONE 与三个 SHORTCUT_FE（它们
+# 才依赖 952/953/nft-fullcone），保留 BBR_CCA + OFFLOADING（kmod-tcp-bbr /
+# kmod-nft-offload 都是内核自带，不需要补丁）。TurboACC 界面与加速都在。
+if [ "$DIY_TURBOACC_MODE" = "full" ]; then
+    warn "full 模式会跑 add_turboacc.sh，在 linux-6.18.64 上已知必挂 kernel-headers；仅留作以后适配"
+    if [ "$DRY" != 1 ]; then
+        rm -rf package/turboacc
+        if curl -fsSL --retry 2 --max-time 120 "$TURBOACC_SCRIPT" -o /tmp/add_turboacc.sh 2>/dev/null \
+           && [ -s /tmp/add_turboacc.sh ]; then
+            bash /tmp/add_turboacc.sh --no-sfe || warn "add_turboacc.sh 执行有报错"
+            rm -f /tmp/add_turboacc.sh
+        fi
     fi
 else
-    info "DRY-RUN：跳过 TurboACC"
+    if [ "$DRY" != 1 ]; then
+        rm -rf /tmp/turboacc-lite package/turboacc
+        git clone --depth 1 https://github.com/chenmozhijin/turboacc.git /tmp/turboacc-lite
+        [ -f /tmp/turboacc-lite/luci-app-turboacc/Makefile ] || \
+            die "turboacc 仓库里没有 luci-app-turboacc/Makefile"
+        cp -r /tmp/turboacc-lite/luci-app-turboacc package/turboacc
+        rm -rf /tmp/turboacc-lite
+        # 确认没有把任何内核补丁带进树
+        if find target/linux/generic/hack-6.18 -name '952-add-net-conntrack*' -print -quit 2>/dev/null | grep -q .; then
+            die "hack-6.18 里仍有 TurboACC 的 952 补丁（本地跑过 full 模式？先 git checkout -- target/linux/generic）"
+        fi
+        info "TurboACC lite 就位：LuCI + BBR + flow offload（无内核补丁、无 fullcone、无 SFE）"
+    else
+        info "DRY-RUN：跳过 TurboACC（lite）"
+    fi
 fi
 
 # ============================================================ 5. Carbon（papatuoni）
@@ -302,7 +337,7 @@ CONFIG_PACKAGE_smartdns-ui=y
 CONFIG_PACKAGE_luci-app-turboacc=y
 CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_BBR_CCA=y
 CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_OFFLOADING=y
-CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE=y
+# CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE is not set
 # CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE is not set
 # CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE_CM is not set
 # CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_SHORTCUT_FE_DRV is not set
@@ -325,6 +360,17 @@ CONFIG_PACKAGE_luci-app-vantage=y
 DIYCONFIG
 fi
 
+# 两个来源（config 副本 / 内联）统一按开关处理 Web 仪表盘
+if [ "$DIY_SMARTDNS_UI" = 0 ]; then
+    sed -i -e '/^CONFIG_PACKAGE_smartdns-ui=/d' .config
+    printf '# CONFIG_PACKAGE_smartdns-ui is not set\n' >> .config
+    warn "DIY_SMARTDNS_UI=0：不编 Web 仪表盘（先编通其余 5 类插件）"
+fi
+# fullcone 无论哪个来源都强制关（它依赖 952 内核补丁）
+sed -i -e '/^CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE=/d' \
+       -e '/^# CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE is not set$/d' .config
+printf '# CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE is not set\n' >> .config
+
 if [ "$DRY" != 1 ]; then
     info "make defconfig"
     make defconfig
@@ -334,7 +380,7 @@ if [ "$DRY" != 1 ]; then
     # 用户点名的 6 类插件，缺一个就明确报错，不让 defconfig 静默吞掉
     for s in dnsmasq-full \
              luci-app-openclash ruby ruby-yaml bash curl unzip luci-compat \
-             smartdns luci-app-smartdns smartdns-ui \
+             smartdns luci-app-smartdns \
              luci-app-turboacc \
              ddns-scripts luci-app-ddns \
              luci-theme-carbon \
@@ -342,8 +388,11 @@ if [ "$DRY" != 1 ]; then
              ip-full; do
         grep -q "^CONFIG_PACKAGE_${s}=y" .config || { warn "MISSING: $s"; MISS=1; }
     done
+    if [ "$DIY_SMARTDNS_UI" != 0 ]; then
+        grep -q '^CONFIG_PACKAGE_smartdns-ui=y' .config || { warn "MISSING: smartdns-ui"; MISS=1; }
+    fi
     [ "$MISS" = 0 ] || die "有包被 defconfig 静默丢弃；先 ./scripts/feeds list | grep <包名>"
-    info "包复核通过（18 项）"
+    info "包复核通过"
     for s in luci-i18n-openclash-zh-cn luci-i18n-smartdns-zh-cn luci-i18n-ddns-zh-cn; do
         grep -q "^CONFIG_PACKAGE_${s}=y" .config || warn "可选 i18n 缺失: $s"
     done

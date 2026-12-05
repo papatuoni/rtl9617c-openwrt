@@ -45,7 +45,7 @@ workflow 的三个 input 可改口径：`lan_ip` / `dhcp_ports`（空格分隔�
 | DDNS | `ddns-scripts` + `ddns-scripts-cloudflare` + `luci-app-ddns` + i18n + resolveip + ucode-mod-math | 官方 feeds | — |
 | Carbon | `luci-theme-carbon` | **`papatuoni/luci-theme-carbon` @ `diy`** | `3653094ebb5dda327c967c1769a8016fc8de55a4` |
 | Vantage | `luci-theme-vantage` + `luci-app-vantage`（仪表盘） | `anothaDev/luci-theme-vantage` @ `v1.3.1` | `ad03ef833f2b2c9c449d4aee4c108980fd33bed0` |
-| TurboACC | `luci-app-turboacc`（`--no-sfe`：BBR + flow offload + fullcone） | `chenmozhijin/turboacc` `add_turboacc.sh` | 脚本头 |
+| TurboACC | `luci-app-turboacc`（**lite**：BBR + flow offload，无 fullcone / 无 SFE / 无内核补丁） | `chenmozhijin/turboacc` 顶层包目录直接 cp | 分支头 |
 
 - **Carbon 与 Vantage 两个主题都编进去**，默认由 `default_theme` 决定（默认 carbon），另一个可在 LuCI「系统 → 语言与界面」切换
 - **TurboACC 装回来了**。上一版我以「新树自带 PE/FE 硬件卸载会抢路径」为由砍掉，那是我的判断，不是你的要求；这次按你要的开。风险见第六节
@@ -96,8 +96,8 @@ workflow：ubuntu-22.04 / 420 min / 腾磁盘 / apt 依赖（含 nodejs npm）/ 
 
 ## 六、未核实 / 风险（不拿推测当结论）
 
-1. **TurboACC 装载脚本**：旧 DIY 在 PonWRT 树里跑，`add_turboacc.sh` 会替换 `firewall4/nftables/libnftnl`；新树是 6.18 主树，路径可能不匹配。脚本失败只 warn，但后面包复核会明确报错（不会静默出个没装 TurboACC 的固件）。真挂了把 `V=s` 日志贴来，我改成整包 clone 到 `package/turboacc`
-2. **smartdns-ui**：改 git 源码源 + ImmortalWrt Makefile + rust-bindgen 的组合在沙盒**没有工具链验证过**，只做了静态校验。第一次云编译当验证跑
+1. **TurboACC 已按 0_build.txt 实锤改掉**（见下节「云编译首次失败复盘」）：`add_turboacc.sh` 注入的 `hack-6.18/952` 与树自带 `pending-6.18/671` 上下文冲突，会让 `kernel-headers` 直接崩。默认 `lite` 不注入任何内核补丁；`full` 模式保留但明确会挂，等上游适配 6.18.64 再切。
+2. **smartdns-ui**：改 git 源码源 + ImmortalWrt Makefile + rust-bindgen 的组合在沙盒**没有工具链验证过**，只做了静态校验。`Download/smartdns-webui` 的固定 `MIRROR_HASH` 已改成 `skip`，绕开镜像 404/403；`make download` 加三次重试。真还挂就把 workflow input `smartdns_ui` 设 `0`，先编通其余 5 类插件。
 3. **Vantage 包目录**：仓库 `v1.3.1` 顶层有 `luci-theme-vantage/` 与 `luci-app-vantage/`（含 Makefile），脚本 cp 到 `package/` 并把 `include ../../luci.mk` 改成绝对路径；若该 tag 结构变了会 warn
 4. **DDNS / TurboACC 的 INCLUDE_* 符号**随 feeds 版本可能改名，只硬卡主包，INCLUDE_* 不硬卡
 5. 512M + rootfs 容量：加了 smartdns-ui（Rust 后端 + 前端）、Vantage 仪表盘、TurboACC，第一次重点看打包日志有没有超上限
@@ -106,6 +106,48 @@ workflow：ubuntu-22.04 / 420 min / 腾磁盘 / apt 依赖（含 nodejs npm）/ 
 
 ---
 
-## 七、边界
+## 七、云编译首次失败复盘（0_build.txt，2026-12-05 11:48–12:13）
+
+grep 出来的 `Error` 里，**只有最后一组让 `world` 终止**：
+
+```
+12:13:56  Applying .../target/linux/generic/pending-6.18/671-net-provide-defines-for-_POLICY_FAILED...
+          Hunk #2 FAILED at 76   (include/net/netfilter/nf_conntrack_ecache.h)
+          Hunk #2 FAILED at 92   (include/net/netns/conntrack.h)
+          Hunk #3/#4 FAILED      (net/netfilter/nf_conntrack_ecache.c)
+          Hunk #2/#3 FAILED      (net/netfilter/nf_conntrack_netlink.c)
+          make[3]: *** [.../linux-6.18.64/.prepared] Error 1
+          make: *** [.../toplevel.mk:274: world] Error 2
+```
+
+`add_turboacc.sh` 往 `target/linux/generic/hack-6.18/` 塞了 `952-add-net-conntrack-events-support-multiple-registrant.patch`；OpenWrt 的补丁顺序是 **hack-\* 先于 pending-\***，952 改掉的正是上面四个文件，于是后打的 671 上下文全对不上。它还 `cp -RT` 覆盖了 `firewall4` / `libnftnl` / `nftables`，同样不适配 6.18 主树。
+
+**修复**：默认 `DIY_TURBOACC_MODE=lite` —— 只把 `luci-app-turboacc` 包从仓库顶层 `cp` 进 `package/turboacc`，不跑脚本、不注入任何内核补丁、不替换网络栈；同时把 `INCLUDE_NFT_FULLCONE` 和三个 `INCLUDE_SHORTCUT_FE*` 关掉（这些才依赖 952/953/`kmod-nft-fullcone`），保留 `INCLUDE_BBR_CCA` + `INCLUDE_OFFLOADING`（`kmod-tcp-bbr` / `kmod-nft-offload` 都是内核自带）。**TurboACC 界面与加速都在，少的只有 fullcone。**
+
+另外这些**不用管**：
+
+| 行 | 性质 |
+|---|---|
+| 6009 / 6054 / 6107 / 6210 / 6953 / 6990 / 7050 `curl 404/403` | `make download` 试 OpenWrt 镜像的正常回退 |
+| 7135 `dl/smartdns-webui-2026.07.29~1c06fee6.tar.zst` 下到 26% 断 + `Error 1` | 被后续 `-j1` 重试兜住（日志一路跑到 12:13），但已把 `MIRROR_HASH` 改 `skip` 加固 |
+| 24420 / 24431 `abort-due-to-no-makefile (ignored)` | libtool autoreconf 常规噪声 |
+| 45725 / 53998 `uninstall / docs (ignored)` | elfutils / cmake 文档安装噪声 |
+| 78743 `.gdb_installed (ignored)` | gdb 安装噪声 |
+
+**本地若跑过 full 模式**，重编前先还原被污染的树：
+
+```bash
+git checkout -- target/linux/generic package/network/config/firewall4 \
+               package/libs/libnftnl package/network/utils/nftables
+rm -rf package/turboacc
+```
+
+CI runner 每次全新 clone，不用清。
+
+**用法**：直接 `git apply H-修复6.18内核补丁冲突.patch` 覆盖原三个文件，或在 Actions 手动跑时确认 `turboacc_mode=lite`、`smartdns_ui=1`。要 fullcone 得等 TurboACC 上游把 952 适配到 6.18.64，或者手工改那 7 个 hunk（不推荐）。
+
+---
+
+## 八、边界
 
 BL2 / 颗粒 / 1G 不受上层换系统影响：原厂 BL2 原生支持 8Gb、ZQ 是硬件闭环零补救，装回 W634GU6QB-11 就是 512M 正常机。第一次刷这套当验证跑。

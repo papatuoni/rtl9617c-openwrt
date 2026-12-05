@@ -29,6 +29,14 @@ on:
         description: '默认主题（carbon / vantage；两个都编进去）'
         required: false
         default: 'carbon'
+      turboacc_mode:
+        description: 'lite=不注入内核补丁（推荐）；full=跑 add_turboacc.sh，6.18 上已知会挂'
+        required: false
+        default: 'lite'
+      smartdns_ui:
+        description: '1=编 Web 仪表盘；0=先跳过，编通其余插件'
+        required: false
+        default: '1'
 
 concurrency:
   group: tyfza1-diy-${{ github.ref }}
@@ -47,6 +55,8 @@ jobs:
       DIY_LAN_IP: ${{ github.event.inputs.lan_ip || '192.168.2.1' }}
       DIY_DHCP_PORTS: ${{ github.event.inputs.dhcp_ports || 'lan1 lan2' }}
       DIY_DEFAULT_THEME: ${{ github.event.inputs.default_theme || 'carbon' }}
+      DIY_TURBOACC_MODE: ${{ github.event.inputs.turboacc_mode || 'lite' }}
+      DIY_SMARTDNS_UI: ${{ github.event.inputs.smartdns_ui || '1' }}
     steps:
       - name: 腾磁盘
         run: |
@@ -66,6 +76,8 @@ jobs:
           echo "LAN_IP        = $DIY_LAN_IP"
           echo "DHCP_PORTS    = $DIY_DHCP_PORTS"
           echo "DEFAULT_THEME = $DIY_DEFAULT_THEME"
+          echo "TURBOACC_MODE = $DIY_TURBOACC_MODE"
+          echo "SMARTDNS_UI   = $DIY_SMARTDNS_UI"
           git log -1 --format='%h %ad %s' --date=iso
 
       - name: 安装编译依赖
@@ -93,7 +105,17 @@ jobs:
         run: bash .github/scripts/diy-setup.sh
 
       - name: 预下载源码包
-        run: make download -j"$MAKE_JOBS" V=s || make download -j1 V=s
+        run: |
+          # smartdns-webui 的 git 快照在 OpenWrt 镜像上偶发 404/403，重试三次再降 -j1
+          ok=0
+          for i in 1 2 3; do
+            if make download -j"$MAKE_JOBS" V=s; then ok=1; break; fi
+            echo "::warning::make download 第 $i 次失败，重试"
+            sleep 20
+          done
+          if [ "$ok" != 1 ]; then
+            make download -j1 V=s || { echo "::error::download 三次 + -j1 均失败"; exit 1; }
+          fi
 
       - name: 编译
         run: |
