@@ -135,6 +135,69 @@ else
     info "DRY-RUN：跳过 feeds"
 fi
 
+# ============================================================ 1.5 rtl9617c-pon-control 的 Rust 工具链
+# 原始日志（230020-230072 未过滤）已坐实，唯一 error：
+#   RUSTC="/home/runner/.cargo/bin/rustc" RUSTFLAGS="-C target-cpu=cortex-a53" \
+#     /home/runner/.cargo/bin/cargo build --release --locked --target aarch64-unknown-linux-musl
+#   error[E0463]: can't find crate for `core`
+#   = note: the `aarch64-unknown-linux-musl` target may not be installed
+#   = help: consider downloading the target with `rustup target add aarch64-unknown-linux-musl`
+#   → could not compile `subtle` / `typenum`（都是 target artifact，同一个 core 缺失）
+# 用的是 GitHub runner 预装的系统 rustup，缺目标三元组 rust-std。
+# `version_check`（有 build.rs）编过了，所以【全局 RUSTFLAGS 不是本次失败原因】；
+# 上一版 J 把 subtle/typenum 同时报错挂钩到 RUSTFLAGS 是过度解读，收回；
+# 但把 RUSTFLAGS 改成 target-scoped 仍是无害加固，保留。
+#
+# ★ J 的 (a)「删掉 rustup fallback」必须撤销，理由（沙盒实读）：
+#   tools/Makefile:90  →  tools-$(CONFIG_USE_RUST_TOOLCHAIN) += rust
+#   本 DIY 的 diffconfig 里一条 rust 配置都没有 → OpenWrt 自己的
+#   tools/rust（RUST_VERSION=1.99.1）根本不会构建，staging 两个路径下没有 cargo。
+#   J 删掉 fallback 后 RTL9617C_CARGO 为空，包会直接
+#     "ERROR: Rust cargo not found" 更早失败，比 E0463 还糟。
+#   而且 Cargo.lock 是 version 4，系统 cargo 已成功 Updating/Downloading，版本够。
+# → 正解：保留系统 rustup，按 rustup 自己的提示补一个 target std。
+#   不改 .config、不编 tools/rust、不动 Cargo.lock，改动面最小。
+if [ "$DRY" != 1 ]; then
+    # (1) 给当前 active toolchain 装 aarch64-unknown-linux-musl 的 std（幂等）
+    if command -v rustup >/dev/null 2>&1; then
+        info "rustup: $(rustup show active-toolchain 2>/dev/null || echo unknown)"
+        rustup target add aarch64-unknown-linux-musl \
+            || warn "rustup target add 失败；pon-control 仍会报 E0463"
+        if rustup target list --installed 2>/dev/null | grep -qx 'aarch64-unknown-linux-musl'; then
+            info "rustup: aarch64-unknown-linux-musl std 已就位"
+        else
+            warn "rustup 未列出 aarch64-unknown-linux-musl；pon-control 可能仍缺 core"
+        fi
+    else
+        warn "PATH 里没有 rustup；pon-control 用系统 cargo 但可能缺 target std"
+    fi
+
+    # (2) 只做 RUSTFLAGS → target-scoped（J 的无害加固，保留；不再动 CARGO 选择）
+    PON_MK="package/feeds/rtl9617c/rtl9617c-pon-control/Makefile"
+    if [ -f "$PON_MK" ]; then
+        python3 - "$PON_MK" <<'PYEOF'
+import sys
+p=sys.argv[1]
+s=open(p,encoding='utf-8').read(); a=s
+s=s.replace('RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"',
+            'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"')
+if s==a:
+    print('WARN: RUSTFLAGS 模式没匹配到（上游已改过？）',file=sys.stderr)
+else:
+    open(p,'w',encoding='utf-8').write(s)
+PYEOF
+        if grep -q 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS' "$PON_MK"; then
+            info "pon-control: RUSTFLAGS 已限定 target（rustup fallback 保留）"
+        else
+            warn "pon-control RUSTFLAGS 改写未生效（模式不匹配）"
+        fi
+    else
+        warn "未找到 $PON_MK（feeds install 结构变了？）"
+    fi
+else
+    info "DRY-RUN：跳过 rustup target 与 pon-control RUSTFLAGS 修正"
+fi
+
 # ============================================================ 2. smartdns（papatuoni fork + Web UI）
 # 依据旧 diy-part.sh 第 3 步：用 ImmortalWrt 的 net/smartdns/Makefile 作基础
 # （把 Web 仪表盘拆成独立子包 smartdns-ui），再把源码源换成 papatuoni fork。

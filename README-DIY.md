@@ -191,6 +191,79 @@ CI runner 每次全新 clone，本地 `git checkout -- target/linux/generic` 不
 
 ---
 
-## 九、边界
+## 九、第三次失败（0_build.txt 14:43–17:26）：952 已过，卡在 pon-control 的 Rust
+
+**先确认进展**：kernel-headers 这关过了。`83124` 之后 `Applying .../pending-6.18/671-...` 不再跟 7 个 hunk FAILED，日志一路跑到 15:01 打 backport 补丁、15:11 第二次 671、16:08 编 target 包、17:26 才 `world Error 2`。`git rm` 那个 952 生效了。
+
+新终止点只有这一组：
+
+```
+16:08:34  error: could not compile `subtle` (lib) due to 1 previous error
+16:08:34  error: could not compile `typenum` (lib) due to 1 previous error
+16:08:34  make[3]: *** [.../rtl9617c-pon-control-0.11.0/.built] Error 101
+16:08:34  make[2]: *** [package/feeds/rtl9617c/rtl9617c-pon-control/compile] Error 1
+17:26:18  make[1]: *** .package_compile Error 2  → world Error 2
+```
+
+**这不是 DIY 插件，也不是 smartdns-ui**。`rtl9617c-pon-control` 是 crysister/rtl9617c-packages 的自带包（子模块 `14632fa`），被 `target/linux/rtl9617c/image/Makefile` 的 `RTL9617C_COMMON_PACKAGES` 写进 `DEVICE_PACKAGES`，`make defconfig` 强制选中，**关不掉**。裸树也会挂在这里。
+
+其余看着像错的都是噪声：`autoreconf: error: configure.ac:13: file 'tool/m4/$1' does not exist`（124269、214975）被后续重试兜住、`echo/cat: write error: Broken pipe` 是日志截断、`largefile-config.h` / `uninstall` / `docs` / `install-static` / `libhogweed.so` / `.gdb_installed` 全带 `(ignored)`。
+
+### 原始日志（`230020-230072` 未过滤）已坐实，J 方向要改
+
+关键行：
+
+```
+cd .../omci && RUSTC="/home/runner/.cargo/bin/rustc" \
+  RUSTFLAGS="-C target-cpu=cortex-a53" \
+  /home/runner/.cargo/bin/cargo build --release --locked --target aarch64-unknown-linux-musl
+Updating crates.io index / Downloaded subtle 2.6.1 / typenum 1.20.1 ...
+Compiling version_check / typenum / libc / subtle
+error[E0463]: can't find crate for `core`
+  = note: the `aarch64-unknown-linux-musl` target may not be installed
+  = help: consider downloading the target with `rustup target add aarch64-unknown-linux-musl`
+error: could not compile `subtle` (lib) due to 1 previous error
+error: could not compile `typenum` (lib) due to 1 previous error
+```
+
+三条定论：
+
+1. **真因 = 系统 rustup 缺目标 std**。`RUSTC`/`cargo` 都是 `/home/runner/.cargo/bin/`，唯一 error 是 `E0463 can't find crate for core`，rustup 自己把解法打在提示里了。`subtle` / `typenum` 是同一个 core 缺失的两个 target artifact。
+2. **收回上一版对 RUSTFLAGS 的归因**。`version_check`（有 build.rs）编过了，全局 `-C target-cpu=cortex-a53` 这次没毒到 host build script，它不是失败原因。J 里把它改成 target-scoped 只是无害加固，保留。
+3. **J 的「删掉 rustup fallback」必须撤销**。沙盒实读 `tools/Makefile:90` → `tools-$(CONFIG_USE_RUST_TOOLCHAIN) += rust`，而这树 `RUST_VERSION=1.99.1` 的 `tools/rust` 只在 `CONFIG_USE_RUST_TOOLCHAIN=y` 时才构建；本 DIY 的 diffconfig **一条 rust 配置都没有**，staging 两个路径下没有 cargo。J 删掉 fallback 后 `RTL9617C_CARGO` 为空，包会直接 `ERROR: Rust cargo not found` 更早失败。另外 `Cargo.lock` 是 version 4，系统 cargo 已成功 `Updating/Downloading`，版本够，不需要换工具链。
+
+### K 补丁（1.5 节，改动面最小）
+
+```bash
+rustup target add aarch64-unknown-linux-musl     # 幂等，rustup 自己提示的那一步
+# 只把 RUSTFLAGS 改成 target-scoped，CARGO 选择原样保留（继续用系统 rustup）
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"
+```
+
+不改 `.config`、不编 `tools/rust`、不动 `Cargo.lock`、不删包、不改功能。`staticlib` + `panic=abort` 产出 `.a` 不需要 C linker，后续 `pon-omcid` 仍由 `$(TARGET_CC)` 链接。唯一要留意的潜在风险：系统 rustup 的 musl std 与 OpenWrt 自家 toolchain（gcc 15.3）链接时若有符号落差，会在**链接 pon-omcid** 那步暴露，不在 cargo 这步；真出现再换成开 `CONFIG_USE_RUST_TOOLCHAIN=y` + `CONFIG_PACKAGE_libstd-rust=y` 的正统路线。
+
+**用法**：用户此前尚未 apply J，直接用全量补丁最省事。
+
+```bash
+cd rtl9617c-openwrt
+git apply tyfza1-diy-cloud.patch          # 含 I + K，不含 J 的 fallback 删除
+git add .github README-DIY.md && git commit -m "fix: rustup 补 target std" && git push origin refactor
+git tag v0.1.0-ruststd && git push origin v0.1.0-ruststd    # 新 tag，别 Re-run
+```
+
+已 apply 过 J 的用 `K-撤销J并补rustup-target.patch` 增量覆盖。
+
+CI 开头应出现：
+```
+[DIY] rustup: <active toolchain>
+[DIY] rustup: aarch64-unknown-linux-musl std 已就位
+[DIY] pon-control: RUSTFLAGS 已限定 target（rustup fallback 保留）
+```
+
+若还挂，贴 `grep -nE 'error\[E|could not compile|ERROR: Rust cargo|undefined reference' 0_build.txt | tail -30` 的回显，不要再用 `grep 'error:'`（匹配不到 `error[E0xxx]`）。
+
+---
+
+## 十、边界
 
 BL2 / 颗粒 / 1G 不受上层换系统影响：原厂 BL2 原生支持 8Gb、ZQ 是硬件闭环零补救，装回 W634GU6QB-11 就是 512M 正常机。第一次刷这套当验证跑。
