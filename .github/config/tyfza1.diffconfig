@@ -49,3 +49,8 @@ CONFIG_PACKAGE_luci-app-vantage=y
 
 # ---- 内存：512M + SPI NAND，不建 swap / 不装 zram ----
 # CONFIG_PACKAGE_zram-swap is not set
+
+# ---- FTTR 驾驶舱（TYFZA1 2.5G）----
+# 依赖自动带入：openwrt-fttr(Rust fttrd/fttrctl) + kmod-tyfza1-cane-fpga
+# 在 TARGET_rtl9617c 下 FTTR_PLATFORM_TIANYI_TYFZA1 默认 y，无需手写平台开关
+CONFIG_PACKAGE_luci-app-fttr=y

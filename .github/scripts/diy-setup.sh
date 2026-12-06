@@ -126,7 +126,7 @@ if [ "$DRY" != 1 ]; then
     for i in 1 2 3; do ./scripts/feeds update -a && { ok=1; break; }; warn "feeds update 第 $i 次失败"; sleep 15; done
     [ "$ok" = 1 ] || die "feeds update 三次失败"
     if [ -f feeds/rtl9617c/.gitmodules ]; then
-        git -C feeds/rtl9617c submodule update --init --recursive || warn "rtl9617c submodule init 有报错"
+        git -C feeds/rtl9617c submodule update --init --recursive || die "rtl9617c feed submodule 拉取失败：luci-app-fttr / openwrt-fttr 不会被 feeds 看到"
     fi
     ok=0
     for i in 1 2 3; do ./scripts/feeds install -a && { ok=1; break; }; warn "feeds install 第 $i 次失败"; sleep 10; done
@@ -465,6 +465,12 @@ CONFIG_PACKAGE_luci-app-vantage=y
 
 # ---- 内存：512M + SPI NAND，不建 swap / 不装 zram ----
 # CONFIG_PACKAGE_zram-swap is not set
+
+# ---- FTTR 驾驶舱（TYFZA1 2.5G）----
+# 依赖自动带入：openwrt-fttr(Rust fttrd/fttrctl) + kmod-tyfza1-cane-fpga
+# 在 TARGET_rtl9617c 下 FTTR_PLATFORM_TIANYI_TYFZA1 默认 y，无需手写平台开关
+CONFIG_PACKAGE_luci-app-fttr=y
+
 DIYCONFIG
 fi
 
@@ -486,7 +492,7 @@ if [ "$DRY" != 1 ]; then
         die "device 没选中（写错机型 / 4GE 版？）"
     MISS=0
     # 用户点名的 6 类插件，缺一个就明确报错，不让 defconfig 静默吞掉
-    for s in dnsmasq-full \
+    for s in dnsmasq-full luci-app-fttr \
              luci-app-openclash ruby ruby-yaml bash curl unzip luci-compat \
              smartdns luci-app-smartdns \
              luci-app-turboacc \
