@@ -165,7 +165,11 @@ jobs:
         run: |
           set -e
           TAG="${{ github.event.inputs.release_tag || github.ref_name }}"
+          # runner 预装的 gh 版本较旧，不支持覆盖同名 asset 的 flag；同名 Release 先删（默认保留 tag）再建
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "[DIY] 同名 Release 已存在，先删除（保留 tag）"
+            gh release delete "$TAG" --yes
+          fi
           gh release create "$TAG" out/* \
             --title "TYFZA1 2.5G DIY $TAG" \
-            --notes "rtl9617c-openwrt + papatuoni/smartdns(Web UI) + papatuoni Carbon + Vantage + OpenClash + TurboACC + DDNS；LAN $DIY_LAN_IP，$DIY_DHCP_PORTS 为 DHCP 客户端归入 wan 区。产物 sysupgrade.itb，须经 U-Boot Web Failsafe 192.168.0.1（1GE 口）刷入，不能从旧 PonWRT sysupgrade 升级。" \
-            --clobber
+            --notes "rtl9617c-openwrt + papatuoni/smartdns(Web UI) + papatuoni Carbon + Vantage + OpenClash + TurboACC + DDNS；LAN $DIY_LAN_IP，$DIY_DHCP_PORTS 为 DHCP 客户端归入 wan 区。产物 sysupgrade.itb，须经 U-Boot Web Failsafe 192.168.0.1（1GE 口）刷入，不能从旧 PonWRT sysupgrade 升级。"
