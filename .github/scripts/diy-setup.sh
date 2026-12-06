@@ -516,7 +516,7 @@ else
     cat > files/etc/uci-defaults/99-tyfza1-network <<'DIYUCI'
 #!/bin/sh
 # TYFZA1 首次启动网络配置
-#  - LAN 管理地址 192.168.2.1
+#  - LAN 管理地址 192.168.2.1/24（netmask 必须显式写，否则 /32 会废掉 DHCP）
 #  - lan1 / lan2 从 br-lan 摘出，作为 DHCP 客户端，归入 wan 防火墙区
 #  - carbon / vantage 都装了，这里明确默认主题
 # 本文件不含任何 smartdns 运行时配置（bind / server / domain-rules / group）。
@@ -525,6 +525,7 @@ DHCP_PORTS="__DIY_DHCP_PORTS__"
 DEFAULT_THEME="__DIY_DEFAULT_THEME__"
 
 uci -q set network.lan.ipaddr="$LAN_IP"
+uci -q set network.lan.netmask="255.255.255.0"
 uci -q commit network
 
 # 1) 从 br-lan 的 ports 里摘掉这些物理口
@@ -565,6 +566,27 @@ case "$DEFAULT_THEME" in
     *)       BASE="/luci-static/carbon" ;;
 esac
 [ -d "/www$BASE" ] && uci -q set luci.main.mediaurlbase="$BASE" && uci -q commit luci
+
+# 5) 补无线 iface：rtw89 两个 radio 已探测到，但镜像默认只有 radio 段、没有 SSID
+#    刷完首次登录请立刻改 SSID/密码（或编译前改下面两个变量）
+WIFI_SSID="TYFZA1"
+WIFI_KEY="TYFZA1-ChangeMe"
+for r in radio0 radio1; do
+    uci -q get "wireless.$r" >/dev/null 2>&1 || continue
+    s="default_$r"
+    uci -q set "wireless.$s=wifi-iface"
+    uci -q set "wireless.$s.device=$r"
+    uci -q set "wireless.$s.network=lan"
+    uci -q set "wireless.$s.mode=ap"
+    case "$r" in
+        radio1) SSID="${WIFI_SSID}-5G" ;;
+        *)      SSID="$WIFI_SSID" ;;
+    esac
+    uci -q set "wireless.$s.ssid=$SSID"
+    uci -q set "wireless.$s.encryption=psk2"
+    uci -q set "wireless.$s.key=$WIFI_KEY"
+done
+uci -q commit wireless
 
 # 512M / Swap=0 是常态不是故障；不建 swap、不装 zram。
 exit 0
