@@ -13,13 +13,21 @@ uci -q set network.lan.netmask="255.255.255.0"
 uci -q commit network
 
 # 1) 从 br-lan 的 ports 里摘掉这些物理口
+# P 适配：上游新增 11_network-migrate-bridges，桥段可能从匿名 @device
+# 变成具名 network.br_lan；两条路径都试，命中即止。
+BR_IDX=""
 i=0
 while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
-    [ "$(uci -q get network.@device[$i].name)" = "br-lan" ] && {
-        for p in $DHCP_PORTS; do uci -q del_list "network.@device[$i].ports=$p"; done
-    }
+    [ "$(uci -q get network.@device[$i].name)" = "br-lan" ] && BR_IDX="@device[$i]"
     i=$((i+1))
 done
+if [ -n "$BR_IDX" ]; then
+    for p in $DHCP_PORTS; do uci -q del_list "network.${BR_IDX}.ports=$p"; done
+elif [ "$(uci -q get network.br_lan.name)" = "br-lan" ]; then
+    for p in $DHCP_PORTS; do uci -q del_list "network.br_lan.ports=$p"; done
+else
+    logger -t tyfza1-diy "未找到 br-lan device 段，lan1/lan2 可能仍在桥内"
+fi
 
 # 2) 每个口建一个 DHCP 客户端接口（metric 依次递增）
 m=10

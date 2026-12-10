@@ -5,9 +5,11 @@ CONFIG_TARGET_rtl9617c_generic=y
 CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_2p5g=y
 CONFIG_CCACHE=y
 
-# ip-full 已写死在 image/Makefile 的 RTL9617C_COMMON_PACKAGES，不要补 ip-tiny
+# P 适配：新上游 image/Makefile 的 COMMON_PACKAGES 只剩 3 个，ip-full 不再内置，必须显式选中
 CONFIG_PACKAGE_dnsmasq-full=y
 # CONFIG_PACKAGE_dnsmasq is not set
+# P 适配：旧树 ip-full 由 COMMON_PACKAGES 带入；新树已移除，OpenClash / FTTR 仍依赖它
+CONFIG_PACKAGE_ip-full=y
 
 # ---- OpenClash ----
 CONFIG_PACKAGE_luci-app-openclash=y

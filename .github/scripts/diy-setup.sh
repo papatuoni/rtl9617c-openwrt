@@ -35,6 +35,9 @@ VANTAGE_REF="v1.3.1"
 VANTAGE_SHA="ad03ef833f2b2c9c449d4aee4c108980fd33bed0"
 IMM_PKGS="immortalwrt/packages"
 IMM_PKGS_REF="master"
+# P 适配：ImmortalWrt packages 的 net/smartdns/Makefile 结构会随 master 漂移，
+# 运行时用 ls-remote 取 HEAD sha 锁死；拿不到才退回 master。
+IMM_PKGS_SHA=""
 IMM_LUCI_SHA="17f97c0bec190e18d4884ab8204f63c64981edd7"
 
 # ---------------- 网络口径（用户指定） ----------------
@@ -54,7 +57,7 @@ die()  { printf '\033[1;31m[FAIL]\033[0m %s\n' "$*" >&2; exit 1; }
     die "请在 rtl9617c-openwrt 源码树根目录运行"
 
 info "源码 HEAD : $(git rev-parse HEAD 2>/dev/null || echo '非 git 树')"
-info "机型      : tianyi_tyfza1_2p5g（4GE 版此树无 device）"
+info "机型      : tianyi_tyfza1_2p5g（新上游已支持 4GE / 2p5g-asic / 4ge-asic，本配置仍锁 2p5g）"
 info "LAN       : ${DIY_LAN_IP}；${DIY_DHCP_PORTS} = DHCP 客户端 + wan 区"
 info "默认主题  : ${DIY_DEFAULT_THEME}（carbon 与 vantage 都编进去）"
 info "TurboACC  : ${DIY_TURBOACC_MODE} 模式"
@@ -62,26 +65,27 @@ info "smartdns  : ${SMARTDNS_REPO}@${SMARTDNS_REF} = ${SMARTDNS_SHA}（Web UI=${
 info "carbon    : ${CARBON_REPO}@${CARBON_REF} = ${CARBON_SHA}"
 
 # ============================================================ 0. 清掉树自带的失效内核补丁（必须最先做）
-# 0_build.txt 83582-83612 真正崩的是这个【树自带】补丁，不是 TurboACC：
-#   target/linux/generic/hack-6.18/952-net-conntrack-events-support-multiple-registrant.patch
-# 它改 6 个文件：
-#   include/net/netfilter/nf_conntrack_ecache.h   ← Hunk #2 FAILED at 76
-#   include/net/netns/conntrack.h                 ← Hunk #2 FAILED at 92
-#   net/netfilter/nf_conntrack_ecache.c           ← Hunk #3/#4 FAILED
-#   net/netfilter/nf_conntrack_netlink.c          ← Hunk #2/#3 FAILED
-# 与 linux-6.18.64 源码上下文对不上 → kernel-headers Error 1 → world Error 2。
-# 而它加的全部代码都包在 #ifdef CONFIG_NF_CONNTRACK_CHAIN_EVENTS 里，
-# 但 target/linux/generic/config-6.18 里是「# ... is not set」——
-# 也就是说这补丁在这棵树上根本是死代码，删掉零功能影响。
-#
-# 日志里那行 "Applying .../pending-6.18/671-..._POLICY_FAILED..." 只是因为
-# 补丁文件名里含 FAILED 被 grep 抓到，671 改的是 uapi 三个头文件，没报 .rej，
-# 它是通过的；真正的 hunk 失败属于 952（那行 Applying 不含 FAIL 没被抓出来）。
-#
+# P 适配（上游 merge 78 提交后）：
+#   * 952-net-conntrack-...patch 被 merge 带回来了，blob 与旧基线逐字节相同
+#     (1fc92b7...)，对 linux-6.18.64 仍是 Hunk FAILED → kernel-headers Error 1。
+#   * 【结论修正】旧注释说 CONFIG_NF_CONNTRACK_CHAIN_EVENTS 是 "is not set"，
+#     错了：新旧 config-6.18 都是 =y，这个补丁是【活代码】。删它是为了编过
+#     kernel-headers，代价是丢掉 conntrack chain events 多注册者支持；
+#     上游新增的 ni_te_flow audit lock/drain、fe invalidate Wi-Fi L3 flows
+#     可能用到它。已在原固件上跑过无异常，但重编仍属验证项。
+#   * 若上游哪天把 952 刷新到能 apply，设 DIY_KEEP_952=1 即可保留本段不删。
+#   * 日志里 671-..._POLICY_FAILED 那行只是文件名含 FAILED 被 grep 抓到，
+#     它改 uapi 三个头文件，是通过的；真正崩的是 952。
 # 两个都清：树自带的 952-net-*，以及 TurboACC full 模式会注入的 952-add-*。
+DIY_KEEP_952="${DIY_KEEP_952:-0}"
 if [ "$DRY" != 1 ]; then
     P952_DIR="target/linux/generic/hack-6.18"
-    if [ -d "$P952_DIR" ]; then
+    if [ "$DIY_KEEP_952" = 1 ]; then
+        warn "DIY_KEEP_952=1：保留 952 补丁，若上游未刷新仍会挂 kernel-headers"
+    elif [ -d "$P952_DIR" ]; then
+        if find "$P952_DIR" -maxdepth 1 -name '952-*conntrack*' -type f -print -quit 2>/dev/null | grep -q .; then
+            info "上游 merge 带回 952 conntrack 补丁，运行时移除（本地 git status 会显示 D，CI 无影响）"
+        fi
         for f in \
             "$P952_DIR/952-net-conntrack-events-support-multiple-registrant.patch" \
             "$P952_DIR/952-add-net-conntrack-events-support-multiple-registrant.patch"
@@ -100,15 +104,22 @@ if [ "$DRY" != 1 ]; then
         if find "$P952_DIR" -maxdepth 1 -name '952-*conntrack*' -type f -print -quit 2>/dev/null | grep -q .; then
             die "hack-6.18 里仍有 952 conntrack 补丁，kernel-headers 必挂"
         fi
+        info "kernel-headers 前置检查通过：hack-6.18 无 952 conntrack 补丁"
     else
         warn "未找到 $P952_DIR（树结构变了？）；跳过清理，但请确认没有 952 conntrack 补丁"
     fi
-    info "kernel-headers 前置检查通过：hack-6.18 无 952 conntrack 补丁"
 else
     info "DRY-RUN：跳过 952 补丁清理"
 fi
 
 # ============================================================ 1. feeds
+# P 适配：上游 17242f7 "drop kenzok8 feed" 把 kenzok8/openwrt-packages 删了；
+# 旧基线的 ruby / ruby-yaml / luci-compat 等部分依赖曾由它兜底，补回并锁原 sha。
+if ! grep -q '^src-git kenzok8 ' feeds.conf.default; then
+    printf '\n# P 适配：上游已移除，补回并锁旧基线 sha\nsrc-git kenzok8 https://github.com/kenzok8/openwrt-packages.git^17d58810c2a827c51a97e5858d1b1e0559bae63d\n' >> feeds.conf.default
+    info "补回 kenzok8/openwrt-packages（上游 drop kenzok8 feed）"
+fi
+
 if ! grep -q '^src-git small ' feeds.conf.default; then
     SMALL_SHA="$(timeout 30 git ls-remote https://github.com/kenzok8/small.git HEAD 2>/dev/null | cut -f1 || true)"
     if [ -n "$SMALL_SHA" ]; then
@@ -119,7 +130,26 @@ if ! grep -q '^src-git small ' feeds.conf.default; then
         warn "small 的 sha 拿不到，用未 pin 行"
     fi
 fi
-warn "rtl9617c feed 未 pin；要完全可复现请手工给它加 ^<sha>"
+# P 适配：新上游用 ";main" 不锁 sha，FTTR 的两个 submodule 会随 feed 漂移。
+# 运行时取 HEAD 锁死（拿不到才保留 ;main 并 warn）。
+if grep -qE '^src-git rtl9617c .*;main' feeds.conf.default; then
+    RTL_SHA="$(timeout 30 git ls-remote https://github.com/crysister/rtl9617c-packages.git HEAD 2>/dev/null | cut -f1 || true)"
+    if [ -n "$RTL_SHA" ]; then
+        sed -i -E "s|^(src-git rtl9617c [^ ;]+);main$|\1^${RTL_SHA}|" feeds.conf.default
+        info "rtl9617c feed 已 pin 到 $RTL_SHA（原 ;main 会漂移 FTTR submodule）"
+    else
+        warn "rtl9617c feed 的 HEAD sha 取不到，保留 ;main；FTTR 可能随上游漂移"
+    fi
+else
+    info "rtl9617c feed 已锁 sha，跳过 pin"
+fi
+
+if [ -z "$IMM_PKGS_SHA" ]; then
+    IMM_PKGS_SHA="$(timeout 30 git ls-remote "https://github.com/${IMM_PKGS}.git" HEAD 2>/dev/null | cut -f1 || true)"
+    [ -n "$IMM_PKGS_SHA" ] && info "ImmortalWrt packages 已 pin 到 $IMM_PKGS_SHA" \
+        || warn "ImmortalWrt packages sha 取不到，用 master（smartdns Makefile 结构可能漂移）"
+fi
+IMM_REF="${IMM_PKGS_SHA:-$IMM_PKGS_REF}"
 
 if [ "$DRY" != 1 ]; then
     ok=0
@@ -131,6 +161,14 @@ if [ "$DRY" != 1 ]; then
     ok=0
     for i in 1 2 3; do ./scripts/feeds install -a && { ok=1; break; }; warn "feeds install 第 $i 次失败"; sleep 10; done
     [ "$ok" = 1 ] || die "feeds install 三次失败"
+    # P 适配：上游 feeds 锁版全换 + rtl9617c 改为 ;main，先确认关键包能被 feeds 看到，
+    # 否则 defconfig 会静默丢包（ip-tiny 那类坑）。
+    FEEDLIST="$(./scripts/feeds list 2>/dev/null || true)"
+    for p in rtl9617c-pon-control rtl9617c-wfo luci-app-fttr openwrt-fttr smartdns luci-app-smartdns; do
+        printf '%s\n' "$FEEDLIST" | grep -qE "^${p}([[:space:]]|$)" \
+            || die "feeds 里看不到 $p（rtl9617c feed 漂移 / submodule 没 init？）"
+    done
+    info "feeds 关键包可见性复核通过（6/6）"
 else
     info "DRY-RUN：跳过 feeds"
 fi
@@ -172,24 +210,22 @@ if [ "$DRY" != 1 ]; then
         warn "PATH 里没有 rustup；pon-control 用系统 cargo 但可能缺 target std"
     fi
 
-    # (2) 只做 RUSTFLAGS → target-scoped（J 的无害加固，保留；不再动 CARGO 选择）
+    # (2) P 适配：feed 改为 ;main 后 pon-control 的 Makefile 可能已被上游改过。
+    #     三种状态分别处理，不再假设固定字符串一定存在。
     PON_MK="package/feeds/rtl9617c/rtl9617c-pon-control/Makefile"
     if [ -f "$PON_MK" ]; then
-        python3 - "$PON_MK" <<'PYEOF'
-import sys
-p=sys.argv[1]
-s=open(p,encoding='utf-8').read(); a=s
-s=s.replace('RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"',
-            'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"')
-if s==a:
-    print('WARN: RUSTFLAGS 模式没匹配到（上游已改过？）',file=sys.stderr)
-else:
-    open(p,'w',encoding='utf-8').write(s)
-PYEOF
         if grep -q 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS' "$PON_MK"; then
+            info "pon-control: 上游已改为 target-scoped RUSTFLAGS，跳过改写"
+        elif grep -q 'RUSTFLAGS="-C target-cpu=' "$PON_MK"; then
+            sed -i 's|RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"|CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-cpu=$(RTL9617C_RUST_CPU)"|' "$PON_MK"
+            grep -q 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS' "$PON_MK" \
+                || die "pon-control RUSTFLAGS 改写失败（Makefile 结构变了）"
             info "pon-control: RUSTFLAGS 已限定 target（rustup fallback 保留）"
         else
-            warn "pon-control RUSTFLAGS 改写未生效（模式不匹配）"
+            warn "pon-control Makefile 里既无 RUSTFLAGS 也无 target-scoped 版本；上游可能已换工具链，留意 E0463"
+        fi
+        if grep -qE 'STAGING_DIR_HOST(PKG)?.*cargo' "$PON_MK"; then
+            info "pon-control 已切 OpenWrt 自带 cargo（rustup 段变为冗余但无害）"
         fi
     else
         warn "未找到 $PON_MK（feeds install 结构变了？）"
@@ -208,7 +244,7 @@ if [ "$DRY" != 1 ]; then
     else
         rm -rf /tmp/imm-sd && mkdir -p /tmp/imm-sd
         if curl -fsSL --retry 2 --max-time 180 \
-             "https://codeload.github.com/${IMM_PKGS}/tar.gz/${IMM_PKGS_REF}" \
+             "https://codeload.github.com/${IMM_PKGS}/tar.gz/${IMM_REF}" \
              | tar -xz -C /tmp/imm-sd --strip-components=1 \
                    --wildcards "*/net/smartdns/*" 2>/dev/null \
            && [ -f /tmp/imm-sd/net/smartdns/Makefile ]; then
@@ -231,24 +267,30 @@ if [ "$DRY" != 1 ]; then
         sed -i 's|^  DEPENDS:=+i386:libatomic +libopenssl|  DEPENDS:=+libopenssl|' "$SD_MK"
 
         # git 协议 + 锁 sha（不解析分支，避免 dl/ mirror 复用旧源码）
-        awk -v repo="$SMARTDNS_REPO" -v sha="$SMARTDNS_SHA" '
-          { print }
-          /^PKG_LICENSE_FILES:=/ && !done {
-            print ""
-            print "# papatuoni fork，锁 commit；避免 dl/ git mirror 复用旧源码"
-            print "PKG_SOURCE_PROTO:=git"
-            print "PKG_SOURCE_URL:=https://github.com/" repo ".git"
-            print "PKG_SOURCE_VERSION:=" sha
-            print "PKG_MIRROR_HASH:=skip"
-            done=1
-          }
-          END { if (!done) {
-            print ""
-            print "PKG_SOURCE_PROTO:=git"
-            print "PKG_SOURCE_URL:=https://github.com/" repo ".git"
-            print "PKG_SOURCE_VERSION:=" sha
-            print "PKG_MIRROR_HASH:=skip"
-          } }' "$SD_MK" > "$SD_MK.new" && mv "$SD_MK.new" "$SD_MK"
+        # P 适配：ImmortalWrt Makefile 的 PKG_LICENSE_FILES 行可能消失/改名，
+        # 且变量必须在第一个 include $(INCLUDE_DIR)/... 之前定义，否则追加到
+        # 文件末尾会太晚（package.mk 已解析过）。统一注入到首个 include 之前。
+        python3 - "$SD_MK" "$SMARTDNS_REPO" "$SMARTDNS_SHA" <<'PYEOF'
+import sys, re
+p, repo, sha = sys.argv[1], sys.argv[2], sys.argv[3]
+s = open(p, encoding='utf-8').read()
+block = ("\n# papatuoni fork，锁 commit；避免 dl/ git mirror 复用旧源码\n"
+         "PKG_SOURCE_PROTO:=git\n"
+         "PKG_SOURCE_URL:=https://github.com/%s.git\n"
+         "PKG_SOURCE_VERSION:=%s\n"
+         "PKG_MIRROR_HASH:=skip\n" % (repo, sha))
+s = re.sub(r'\nPKG_SOURCE_PROTO:=.*\n', '\n', s)
+s = re.sub(r'\nPKG_SOURCE_URL:=.*\n', '\n', s)
+s = re.sub(r'\nPKG_SOURCE_VERSION:=.*\n', '\n', s)
+s = re.sub(r'\nPKG_MIRROR_HASH:=.*\n', '\n', s)
+if 'PKG_SOURCE_PROTO:=git' not in s:
+    m = re.search(r'^include\s', s, re.M)
+    if m:
+        s = s[:m.start()] + block + "\n" + s[m.start():]
+    else:
+        s = s + block
+open(p, 'w', encoding='utf-8').write(s)
+PYEOF
         grep -q "$SMARTDNS_SHA" "$SD_MK" || die "smartdns 源码源替换失败"
         rm -rf ./dl/smartdns*.git ./dl/smartdns-*.tar* 2>/dev/null || true
         info "smartdns 源码 -> ${SMARTDNS_REPO}@${SMARTDNS_SHA}"
@@ -258,11 +300,20 @@ if [ "$DRY" != 1 ]; then
         # 改成 skip：不再走镜像校验，直接按 PROTO:=git 从 GitHub clone 后本地打包。
         # 注意只匹配行首缩进的 MIRROR_HASH，不会误伤主源码的 PKG_MIRROR_HASH:=skip。
         sed -i -E 's|^([[:space:]]*)MIRROR_HASH:=.*|\1MIRROR_HASH:=skip|' "$SD_MK"
+        # P 适配：新版 ImmortalWrt Makefile 可能改了字段名，sed 静默失配会让
+        # smartdns-webui 又走 OpenWrt 镜像回 404/403。改成显式复核。
+        if grep -qE '^[[:space:]]*MIRROR_HASH:=' "$SD_MK"; then
+            grep -qE '^[[:space:]]*MIRROR_HASH:=skip' "$SD_MK" \
+                || die "smartdns-webui MIRROR_HASH 改写失败（字段名变了？）"
+            info "smartdns-webui MIRROR_HASH 已置 skip"
+        else
+            warn "smartdns Makefile 里没有 MIRROR_HASH 字段（上游已去掉？）"
+        fi
 
         # smartdns-ui 需要 rust-bindgen（官方 feeds 没有，从 ImmortalWrt 取）
         rm -rf /tmp/imm-bg && mkdir -p /tmp/imm-bg
         if curl -fsSL --retry 2 --max-time 180 \
-             "https://codeload.github.com/${IMM_PKGS}/tar.gz/${IMM_PKGS_REF}" \
+             "https://codeload.github.com/${IMM_PKGS}/tar.gz/${IMM_REF}" \
              | tar -xz -C /tmp/imm-bg --strip-components=1 \
                    --wildcards "*/devel/rust-bindgen/*" 2>/dev/null \
            && [ -f /tmp/imm-bg/devel/rust-bindgen/Makefile ]; then
@@ -399,7 +450,10 @@ if [ "$DRY" != 1 ]; then
     CFG_GEN=package/base-files/files/bin/config_generate
     if [ -f "$CFG_GEN" ]; then
         sed -i "s/192\.168\.1\.1/${DIY_LAN_IP}/g" "$CFG_GEN"
-        info "config_generate 默认 LAN IP -> ${DIY_LAN_IP}"
+        # P 适配：上游 6740631 改过 base-files，确认字面量还在、sed 真生效
+        grep -qF "$DIY_LAN_IP" "$CFG_GEN" \
+            && info "config_generate 默认 LAN IP -> ${DIY_LAN_IP}" \
+            || warn "config_generate 里没找到 ${DIY_LAN_IP}（上游换了写法？）；靠 uci-defaults 兜底"
     else
         warn "没找到 config_generate，LAN IP 只靠 uci-defaults 兜底"
     fi
@@ -421,9 +475,11 @@ CONFIG_TARGET_rtl9617c_generic=y
 CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_2p5g=y
 CONFIG_CCACHE=y
 
-# ip-full 已写死在 image/Makefile 的 RTL9617C_COMMON_PACKAGES，不要补 ip-tiny
+# P 适配：新上游 image/Makefile 的 COMMON_PACKAGES 只剩 3 个，ip-full 不再内置，必须显式选中
 CONFIG_PACKAGE_dnsmasq-full=y
 # CONFIG_PACKAGE_dnsmasq is not set
+# P 适配：旧树 ip-full 由 COMMON_PACKAGES 带入；新树已移除，OpenClash / FTTR 仍依赖它
+CONFIG_PACKAGE_ip-full=y
 
 # ---- OpenClash ----
 CONFIG_PACKAGE_luci-app-openclash=y
@@ -491,16 +547,20 @@ if [ "$DRY" != 1 ]; then
     grep -q '^CONFIG_TARGET_rtl9617c_generic_DEVICE_tianyi_tyfza1_2p5g=y' .config || \
         die "device 没选中（写错机型 / 4GE 版？）"
     MISS=0
-    # 用户点名的 6 类插件，缺一个就明确报错，不让 defconfig 静默吞掉
-    for s in dnsmasq-full luci-app-fttr \
+    # 用户点名的 6 类插件 + P 适配显式补的 ip-full，缺一个就明确报错
+    for s in dnsmasq-full ip-full luci-app-fttr \
              luci-app-openclash ruby ruby-yaml bash curl unzip luci-compat \
              smartdns luci-app-smartdns \
              luci-app-turboacc \
              ddns-scripts luci-app-ddns \
              luci-theme-carbon \
-             luci-theme-vantage luci-app-vantage \
-             ip-full; do
+             luci-theme-vantage luci-app-vantage; do
         grep -q "^CONFIG_PACKAGE_${s}=y" .config || { warn "MISSING: $s"; MISS=1; }
+    done
+    # P 适配：新上游 DEVICE_PACKAGES 新增 WIFI / FXS / unsquashfs；
+    # 这些由 image/Makefile 自动带入，只做可见性提醒，不因 feed 漂移误杀编译。
+    for s in kmod-rtl9617c-wfo kmod-rtl9617c-fxs rtl9617c-fxs-tools squashfs-tools-unsquashfs openwrt-fttr; do
+        grep -q "^CONFIG_PACKAGE_${s}=y" .config || warn "[可选] 新上游 DEVICE_PACKAGES 未见 $s（feeds 漂移？）"
     done
     if [ "$DIY_SMARTDNS_UI" != 0 ]; then
         grep -q '^CONFIG_PACKAGE_smartdns-ui=y' .config || { warn "MISSING: smartdns-ui"; MISS=1; }
@@ -535,13 +595,21 @@ uci -q set network.lan.netmask="255.255.255.0"
 uci -q commit network
 
 # 1) 从 br-lan 的 ports 里摘掉这些物理口
+# P 适配：上游新增 11_network-migrate-bridges，桥段可能从匿名 @device
+# 变成具名 network.br_lan；两条路径都试，命中即止。
+BR_IDX=""
 i=0
 while uci -q get "network.@device[$i]" >/dev/null 2>&1; do
-    [ "$(uci -q get network.@device[$i].name)" = "br-lan" ] && {
-        for p in $DHCP_PORTS; do uci -q del_list "network.@device[$i].ports=$p"; done
-    }
+    [ "$(uci -q get network.@device[$i].name)" = "br-lan" ] && BR_IDX="@device[$i]"
     i=$((i+1))
 done
+if [ -n "$BR_IDX" ]; then
+    for p in $DHCP_PORTS; do uci -q del_list "network.${BR_IDX}.ports=$p"; done
+elif [ "$(uci -q get network.br_lan.name)" = "br-lan" ]; then
+    for p in $DHCP_PORTS; do uci -q del_list "network.br_lan.ports=$p"; done
+else
+    logger -t tyfza1-diy "未找到 br-lan device 段，lan1/lan2 可能仍在桥内"
+fi
 
 # 2) 每个口建一个 DHCP 客户端接口（metric 依次递增）
 m=10

@@ -36,3 +36,8 @@ git-src
 .ccache
 .sccache
 .vscode*
+0_build.txt
+build.log
+download.log
+mtd4-*.bin
+*.itb

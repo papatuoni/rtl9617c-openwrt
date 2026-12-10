@@ -87,7 +87,7 @@ workflow：ubuntu-22.04 / 420 min / 腾磁盘 / apt 依赖（含 nodejs npm）/ 
 
 ## 五、设备侧硬前提
 
-- **只有 `tianyi_tyfza1_2p5g` 能编**，4GE 版此树无 device
+- **只有 `tianyi_tyfza1_2p5g` 能编**，新上游已支持 4GE / 2p5g-asic / 4ge-asic，本配置仍锁 2p5g
 - 产物只有 `sysupgrade.itb`（FIT + 强制 metadata）。**不能**从旧 PonWRT 在线 `sysupgrade` 升级，必须进 U-Boot Web Failsafe **`192.168.0.1`**、网线插 **1GE 口**重刷
 - 原厂 `mtd4 ubi_device` 整片备份必须有（factory.bin 8 MiB：Wi-Fi/BOSA 校准 + FPGA 镜像，丢了不可再生）；TTL 可用
 - 刷完按 `192.168.2.1` 找管理页，不是 `.1.1`
@@ -267,3 +267,19 @@ CI 开头应出现：
 ## 十、边界
 
 BL2 / 颗粒 / 1G 不受上层换系统影响：原厂 BL2 原生支持 8Gb、ZQ 是硬件闭环零补救，装回 W634GU6QB-11 就是 512M 正常机。第一次刷这套当验证跑。
+
+
+---
+
+## P 适配（2026-12-11，上游 merge 后）
+
+云端同步 `lyq1996/refactor` 后（HEAD `c022585`，78 个上游提交），原脚本有 4 处会失配，已修：
+
+1. **`ip-full` 不再内置** —— 旧 `image/Makefile` 的 `COMMON_PACKAGES` 带 `ip-full`，新树只剩 `omcproxy / rtl9617c-pon-control / rtl9617c-pe-offload`。原包复核清单仍查 `ip-full`，会直接 `MISSING: ip-full` 退出。现在 diffconfig 与脚本内联副本都显式 `CONFIG_PACKAGE_ip-full=y`。
+2. **kenzok8 feed 被上游删、rtl9617c 改成 `;main` 不锁版** —— `17242f7 drop kenzok8 feed` 删了 `kenzok8/openwrt-packages`；脚本补回并锁旧 sha，同时运行时把 `;main` 替换成 `^<HEAD sha>`，避免 FTTR 两个 submodule 漂移。
+3. **952 补丁被 merge 带回来了** —— blob 与旧基线逐字节相同，6.18.64 上仍 hunk FAILED。脚本第 0 节运行时再删一次；同时修正旧注释（`CONFIG_NF_CONNTRACK_CHAIN_EVENTS` 新旧都是 `=y`，不是 `is not set`，删补丁有功能代价）。`DIY_KEEP_952=1` 可在上游刷新后保留。
+4. **feeds 锁版全换 + `11_network-migrate-bridges`** —— smartdns 的 awk 注入点改到首个 `include` 之前、`MIRROR_HASH` 改写加硬校验、pon-control 的 RUSTFLAGS 改自适应、`br-lan` 摘端口改匿名/具名双路径；feeds install 后新增 6 个关键包可见性硬校验。
+
+`build.yml` 不用改：lld/llvm 软链、腾磁盘、缓存 key（已含 `feeds.conf.default`）、M 的 `--clobber` 修复都仍有效。
+
+**用法见 `P-适配说明.md`。** 标记：`P-ADAPT-20261211`
