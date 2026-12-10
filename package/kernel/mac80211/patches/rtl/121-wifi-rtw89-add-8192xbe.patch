@@ -8,10 +8,10 @@ RF calibrations.
 
 Signed-off-by: lyq1996 <lyq123233@163.com>
 
-diff --git a/drivers/net/wireless/realtek/rtw89/Kconfig b/drivers/net/wireless/realtek/rtw89/Kconfig
-index f1fcfe5..0ccadaa 100644
---- a/drivers/net/wireless/realtek/rtw89/Kconfig
-+++ b/drivers/net/wireless/realtek/rtw89/Kconfig
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/Kconfig
+===================================================================
+--- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/Kconfig
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/Kconfig
 @@ -163,6 +163,20 @@ config RTW89_8852CU
  
  	  802.11ax USB wireless network (Wi-Fi 6E) adapter
@@ -33,10 +33,10 @@ index f1fcfe5..0ccadaa 100644
  config RTW89_8922AE
  	tristate "Realtek 8922AE/8922AE-VS PCI wireless network (Wi-Fi 7) adapter"
  	depends on m
-diff --git a/drivers/net/wireless/realtek/rtw89/Makefile b/drivers/net/wireless/realtek/rtw89/Makefile
-index 4e67871..ce7b07e 100644
---- a/drivers/net/wireless/realtek/rtw89/Makefile
-+++ b/drivers/net/wireless/realtek/rtw89/Makefile
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/Makefile
+===================================================================
+--- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/Makefile
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/Makefile
 @@ -93,6 +93,15 @@ rtw89_8922ae-objs := rtw8922ae.o
  obj-$(CPTCFG_RTW89_8922AU) += rtw89_8922au.o
  rtw89_8922au-objs := rtw8922au.o
@@ -53,16 +53,16 @@ index 4e67871..ce7b07e 100644
  rtw89_core-$(CPTCFG_RTW89_DEBUG) += debug.o
  
  obj-$(CPTCFG_RTW89_PCI) += rtw89_pci.o
-diff --git a/drivers/net/wireless/realtek/rtw89/rtw8192xb.c b/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
-new file mode 100644
-index 0000000..9288806
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
+===================================================================
 --- /dev/null
-+++ b/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
-@@ -0,0 +1,3093 @@
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.c
+@@ -0,0 +1,3235 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +/* Copyright(c) 2019-2022  Realtek Corporation
 + */
 +
++#include <linux/of.h>
 +#include "chan.h"
 +#include "coex.h"
 +#include "debug.h"
@@ -638,14 +638,18 @@ index 0000000..9288806
 +	efuse->valid = is_valid_ether_addr(efuse->addr);
 +	rtw8192xb_efuse_parsing_tssi(rtwdev, map);
 +
-+	if (rtw89_is_ap_fw(rtwdev))
-+		efuse->xtal_cap = 0x7f;
-+
 +	cal = rtw89_factory_cal_get(rtwdev);
 +	if (cal) {
 +		rtw89_factory_fill_efuse(efuse, cal);
 +		rtw89_factory_fill_gain(rtwdev, cal);
 +		rtw89_factory_fill_tssi(rtwdev, cal);
++	}
++
++	if (rtw89_is_ap_fw(rtwdev) &&
++	    !of_property_read_bool(rtwdev->dev->of_node,
++				   "realtek,preserve-xtal-trim")) {
++		efuse->xtal_cap = 0x7f;
++		rtwdev->cfo_tracking.share_xtal = true;
 +	}
 +
 +	return 0;
@@ -703,11 +707,50 @@ index 0000000..9288806
 +	}
 +}
 +
++static void rtw8192xb_phycap_parsing_gain_comp(struct rtw89_dev *rtwdev,
++					       u8 *phycap_map)
++{
++	static const u32 comp_addrs[][RTW89_SUBBAND_2GHZ_5GHZ_NR] = {
++		{0x5BB, 0x5BA, 0, 0x5B9, 0x5B8},
++		{0x590, 0x58F, 0, 0x58E, 0x58D},
++	};
++	struct rtw89_phy_efuse_gain *gain = &rtwdev->efuse_gain;
++	u32 phycap_addr = rtwdev->chip->phycap_addr;
++	bool use_cs = rtwdev->efuse.rfe_type > 50;
++	bool valid = false;
++	int path, i;
++	u8 data;
++
++	for (path = 0; path < RF_PATH_NUM_8192XB; path++)
++		for (i = 0; i < RTW89_SUBBAND_2GHZ_5GHZ_NR; i++) {
++			if (!comp_addrs[path][i])
++				continue;
++
++			data = phycap_map[comp_addrs[path][i] - phycap_addr];
++			gain->comp[path][i] = sign_extend32(use_cs ? data >> 4 : data & 0xf, 3);
++			valid |= data != 0xff;
++		}
++
++	gain->comp_valid = valid;
++}
++
++static void rtw8192xb_phycap_parsing_adc(struct rtw89_dev *rtwdev,
++					 u8 *phycap_map)
++{
++	struct rtw89_efuse *efuse = &rtwdev->efuse;
++	u32 phycap_addr = rtwdev->chip->phycap_addr;
++
++	efuse->ft_pass = phycap_map[0x5E3 - phycap_addr];
++	efuse->adc_td = phycap_map[0x5AF - phycap_addr] & GENMASK(4, 0);
++}
++
 +static int rtw8192xb_read_phycap(struct rtw89_dev *rtwdev, u8 *phycap_map)
 +{
 +	rtw8192xb_phycap_parsing_tssi(rtwdev, phycap_map);
 +	rtw8192xb_phycap_parsing_thermal_trim(rtwdev, phycap_map);
 +	rtw8192xb_phycap_parsing_pa_bias_trim(rtwdev, phycap_map);
++	rtw8192xb_phycap_parsing_gain_comp(rtwdev, phycap_map);
++	rtw8192xb_phycap_parsing_adc(rtwdev, phycap_map);
 +
 +	return 0;
 +}
@@ -1112,47 +1155,49 @@ index 0000000..9288806
 +				      enum rtw89_phy_idx phy_idx,
 +				      enum rtw89_rf_path path)
 +{
-+	struct rtw89_phy_efuse_gain *gain = &rtwdev->efuse_gain;
-+	static const u32 rssi_ofst_addr[RF_PATH_MAX] = {0x4694, 0x4778};
-+	static const u32 rpl_bitmap[RF_PATH_MAX] = {0xff00, 0xff0000};
-+	static const u32 rpl_tb_bitmap[RF_PATH_MAX] = {0xff, 0xff00};
-+	s32 tmp;
-+	s8 ofdm = 0, cck = 0;
++	static const u32 rssi_ofst_addr[2] = {R_PATH0_G_TIA0_LNA6_OP1DB_V1,
++					      R_PATH1_G_TIA0_LNA6_OP1DB_V1};
++	static const u32 rpl_mask[2] = {B_RPL_PATHA_MASK, B_RPL_PATHB_MASK};
++	static const u32 rpl_tb_mask[2] = {B_RSSI_M_PATHA_MASK, B_RSSI_M_PATHB_MASK};
++	static const u32 gain_err_addr[2] = {R_PATH0_GAIN_ERR_V1, R_PATH1_GAIN_ERR_V1};
++	struct rtw89_phy_efuse_gain *efuse_gain = &rtwdev->efuse_gain;
++	enum rtw89_gain_offset gain_band;
++	s32 offset_q0, offset_base_q4;
++	s32 tmp = 0;
 +
-+	if (!gain->offset_valid)
-+		return;
-+
-+	switch (chan->band_type) {
-+	case RTW89_BAND_2G:
-+		ofdm = gain->offset[path][RTW89_GAIN_OFFSET_2G_OFDM];
-+		cck = gain->offset[path][RTW89_GAIN_OFFSET_2G_CCK];
-+		break;
-+	case RTW89_BAND_5G:
-+		if (chan->channel <= 64)
-+			ofdm = gain->offset[path][RTW89_GAIN_OFFSET_5G_LOW];
-+		else if (chan->channel <= 144)
-+			ofdm = gain->offset[path][RTW89_GAIN_OFFSET_5G_MID];
-+		else
-+			ofdm = gain->offset[path][RTW89_GAIN_OFFSET_5G_HIGH];
-+		break;
-+	default:
-+		return;
++	if (efuse_gain->comp_valid) {
++		tmp = efuse_gain->comp[path][chan->subband_type] << 2;
++		rtw89_phy_write32_mask(rtwdev, gain_err_addr[path],
++				       B_PATH0_GAIN_ERR_MSK_V1, tmp & 0xff);
 +	}
 +
-+	tmp = (s32)ofdm * 4;
-+	rtw89_phy_write32_mask(rtwdev, rssi_ofst_addr[path], 0xff0000,
-+			       tmp & 0xff);
++	if (!efuse_gain->offset_valid)
++		return;
 +
-+	tmp = (s32)(-ofdm) * 16;
-+	rtw89_phy_write32_idx(rtwdev, 0x4e0c, rpl_bitmap[path], tmp & 0xff,
-+			      phy_idx);
-+	rtw89_phy_write32_idx(rtwdev, 0x4e2c, rpl_tb_bitmap[path], tmp & 0xff,
-+			      phy_idx);
++	if (rtwdev->dbcc_en && path == RF_PATH_B)
++		phy_idx = RTW89_PHY_1;
 +
 +	if (chan->band_type == RTW89_BAND_2G) {
-+		tmp = (s32)(-cck) * 8;
-+		rtw89_phy_write32_mask(rtwdev, 0x2340, 0x7f00, tmp & 0x7f);
++		offset_q0 = efuse_gain->offset[path][RTW89_GAIN_OFFSET_2G_CCK];
++		offset_base_q4 = efuse_gain->offset_base[phy_idx];
++
++		tmp = clamp_t(s32, (-offset_q0 << 3) + (offset_base_q4 >> 1),
++			      S8_MIN >> 1, S8_MAX >> 1);
++		rtw89_phy_write32_mask(rtwdev, R_RPL_OFST, B_RPL_OFST_MASK, tmp & 0x7f);
 +	}
++
++	gain_band = rtw89_subband_to_gain_offset_band_of_ofdm(chan->subband_type);
++
++	offset_q0 = -efuse_gain->offset[path][gain_band];
++	offset_base_q4 = efuse_gain->offset_base[phy_idx];
++
++	tmp = (offset_q0 << 2) + (offset_base_q4 >> 2);
++	tmp = clamp_t(s32, -tmp, S8_MIN, S8_MAX);
++	rtw89_phy_write32_mask(rtwdev, rssi_ofst_addr[path], B_PATH0_R_G_OFST_MASK, tmp & 0xff);
++
++	tmp = clamp_t(s32, offset_q0 << 4, S8_MIN, S8_MAX);
++	rtw89_phy_write32_idx(rtwdev, R_RPL_PATHAB, rpl_mask[path], tmp & 0xff, phy_idx);
++	rtw89_phy_write32_idx(rtwdev, R_RSSI_M_PATHAB, rpl_tb_mask[path], tmp & 0xff, phy_idx);
 +}
 +
 +static void rtw8192xb_ctrl_ch(struct rtw89_dev *rtwdev,
@@ -1265,30 +1310,144 @@ index 0000000..9288806
 +	rtw89_phy_write32_idx(rtwdev, R_MAC_PIN_SEL, B_CH_IDX_SEG0, chan_idx, phy_idx);
 +}
 +
++struct rtw8192xb_adc_param {
++	u8 sample_dly;
++	u8 op5_cur;
++	u8 rck_ofst;
++	u8 rck_rst_cnt;
++	u8 idac2;
++	u8 idac2_1;
++	u8 rst_cycle;
++};
++
++#define RTW8192XB_ADC_RST_CYCLE_BY_RFE 0xff
++
++struct rtw8192xb_adc_td_cfg {
++	u8 adc_td;
++	struct rtw8192xb_adc_param bw80;
++	struct rtw8192xb_adc_param others;
++};
++
++#define __ADC_PARAM(dly, op5, ofst, cnt, i2, i2_1, rst) \
++	{ .sample_dly = dly, .op5_cur = op5, .rck_ofst = ofst, \
++	  .rck_rst_cnt = cnt, .idac2 = i2, .idac2_1 = i2_1, .rst_cycle = rst }
++
++static const struct rtw8192xb_adc_td_cfg rtw8192xb_adc_td_cfgs[] = {
++	{0x19, __ADC_PARAM(2, 0x4, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(2, 0x4, 0xf, 0xa, 8, 2, 3)},
++	{0x11, __ADC_PARAM(2, 0x5, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(2, 0x5, 0xf, 0xa, 8, 2, 3)},
++	{0x09, __ADC_PARAM(2, 0x3, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(2, 0x3, 0xf, 0xa, 8, 2, 3)},
++	{0x1b, __ADC_PARAM(2, 0x5, 0x9, 0xa, 8, 2, 3),
++	       __ADC_PARAM(3, 0xc, 0xc, 0x9, 8, 2, RTW8192XB_ADC_RST_CYCLE_BY_RFE)},
++	{0x1a, __ADC_PARAM(2, 0x4, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(3, 0xe, 0xf, 0x9, 5, 0, RTW8192XB_ADC_RST_CYCLE_BY_RFE)},
++	{0x12, __ADC_PARAM(2, 0x5, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(3, 0xd, 0xf, 0x9, 5, 0, RTW8192XB_ADC_RST_CYCLE_BY_RFE)},
++	{0x0a, __ADC_PARAM(2, 0x3, 0xf, 0xa, 8, 2, 3),
++	       __ADC_PARAM(3, 0xc, 0xf, 0x9, 5, 0, RTW8192XB_ADC_RST_CYCLE_BY_RFE)},
++};
++
++static const struct rtw8192xb_adc_param rtw8192xb_adc_bw80_default =
++	__ADC_PARAM(2, 0x5, 0x9, 0xa, 0, 0, 0);
++static const struct rtw8192xb_adc_param rtw8192xb_adc_default =
++	__ADC_PARAM(3, 0xc, 0xc, 0, 0, 0, 0);
++static const struct rtw8192xb_adc_param rtw8192xb_adc_ft_unknown =
++	__ADC_PARAM(2, 0xf, 0x9, 0, 0, 0, 0);
++
++#undef __ADC_PARAM
++
++static const struct rtw8192xb_adc_param *
++rtw8192xb_get_adc_param(struct rtw89_dev *rtwdev, u8 bw)
++{
++	const struct rtw89_efuse *efuse = &rtwdev->efuse;
++	bool ft_trimmed = efuse->ft_pass == 0xcc || efuse->ft_pass == 0xfc;
++	bool bw80 = bw == RTW89_CHANNEL_WIDTH_80;
++	const struct rtw8192xb_adc_td_cfg *cfg;
++	int i;
++
++	if (ft_trimmed) {
++		for (i = 0; i < ARRAY_SIZE(rtw8192xb_adc_td_cfgs); i++) {
++			cfg = &rtw8192xb_adc_td_cfgs[i];
++			if (cfg->adc_td == efuse->adc_td)
++				return bw80 ? &cfg->bw80 : &cfg->others;
++		}
++	}
++
++	if (bw80)
++		return &rtw8192xb_adc_bw80_default;
++
++	if (ft_trimmed || efuse->ft_pass == 0xff)
++		return &rtw8192xb_adc_default;
++
++	return &rtw8192xb_adc_ft_unknown;
++}
++
 +static void rtw8192xb_bw_setting(struct rtw89_dev *rtwdev, u8 bw, u8 path)
 +{
-+	static const u32 adc_sel[2] = {0xC0EC, 0xC1EC};
-+	static const u32 wbadc_sel[2] = {0xC0E4, 0xC1E4};
++	const struct rtw8192xb_adc_param *adc = rtw8192xb_get_adc_param(rtwdev, bw);
++	u32 ofst = path << 8;
++	u8 wbadc, decim, rst_cycle;
 +
 +	switch (bw) {
 +	case RTW89_CHANNEL_WIDTH_5:
-+		rtw89_phy_write32_mask(rtwdev, adc_sel[path], 0x6000, 0x1);
-+		rtw89_phy_write32_mask(rtwdev, wbadc_sel[path], 0x30, 0x0);
++		wbadc = 0x0;
 +		break;
 +	case RTW89_CHANNEL_WIDTH_10:
-+		rtw89_phy_write32_mask(rtwdev, adc_sel[path], 0x6000, 0x2);
-+		rtw89_phy_write32_mask(rtwdev, wbadc_sel[path], 0x30, 0x1);
-+		break;
-+	case RTW89_CHANNEL_WIDTH_20:
-+	case RTW89_CHANNEL_WIDTH_40:
-+	case RTW89_CHANNEL_WIDTH_80:
-+	case RTW89_CHANNEL_WIDTH_160:
-+		rtw89_phy_write32_mask(rtwdev, adc_sel[path], 0x6000, 0x0);
-+		rtw89_phy_write32_mask(rtwdev, wbadc_sel[path], 0x30, 0x2);
++		wbadc = 0x1;
 +		break;
 +	default:
-+		rtw89_warn(rtwdev, "Fail to set ADC\n");
++		wbadc = 0x2;
++		break;
 +	}
++	rtw89_phy_write32_mask(rtwdev, R_WDADC + ofst, B_WDADC_SEL, wbadc);
++
++	rtw89_phy_write32_mask(rtwdev, R_P0_CFCH_BW0 + ofst, B_P0_CFCH_BW0,
++			       adc->sample_dly);
++	rtw89_phy_write32_mask(rtwdev, R_P0_CFCH_BW1 + ofst, B_P0_CFCH_BW1,
++			       adc->op5_cur);
++	rtw89_phy_write32_mask(rtwdev, R_DRCK + ofst, B_DRCK_MUL, adc->rck_ofst);
++
++	if (adc->rck_rst_cnt)
++		rtw89_phy_write32_mask(rtwdev, R_ADCMOD + ofst, B_ADCMOD_LP,
++				       adc->rck_rst_cnt);
++
++	if (adc->idac2) {
++		rtw89_phy_write32_mask(rtwdev, R_P0_CFCH_BW0 + ofst, B_P0_CFCH_CTL,
++				       adc->idac2);
++		rtw89_phy_write32_mask(rtwdev, R_P0_CFCH_BW0 + ofst, B_P0_CFCH_EN,
++				       adc->idac2_1);
++	}
++
++	if (adc->rst_cycle) {
++		rst_cycle = adc->rst_cycle;
++		if (rst_cycle == RTW8192XB_ADC_RST_CYCLE_BY_RFE)
++			rst_cycle = rtwdev->efuse.rfe_type >= 51 ? 0x2 : 0x3;
++		rtw89_phy_write32_mask(rtwdev, R_DCIM + ofst, B_DCIM_RC, rst_cycle);
++	}
++
++	if (rtwdev->hal.cv == CHIP_CAV) {
++		rtw89_phy_write32_mask(rtwdev, R_P0_RXCK + (path << 13),
++				       B_P0_RXCK_ADJ, 0x49);
++		if (bw == RTW89_CHANNEL_WIDTH_5)
++			decim = 0x1;
++		else if (bw == RTW89_CHANNEL_WIDTH_10)
++			decim = 0x2;
++		else
++			decim = 0x0;
++	} else {
++		rtw89_phy_write32_mask(rtwdev, R_P0_RXCK + (path << 13),
++				       B_P0_RXCK_ADJ, 0x92);
++		rtw89_phy_write32_mask(rtwdev, 0xc000, BIT(18), 0x0);
++		if (bw == RTW89_CHANNEL_WIDTH_5 || bw == RTW89_CHANNEL_WIDTH_10)
++			decim = 0x1;
++		else if (bw == RTW89_CHANNEL_WIDTH_20 || bw == RTW89_CHANNEL_WIDTH_40)
++			decim = 0x2;
++		else
++			decim = 0x0;
++	}
++	rtw89_phy_write32_mask(rtwdev, R_DCIM + ofst, B_DCIM_FR, decim);
 +}
 +
 +static void rtw8192xb_edcca_per20_bitmap_sifs(struct rtw89_dev *rtwdev, u8 bw,
@@ -1408,40 +1567,11 @@ index 0000000..9288806
 +		rtw8192xb_bw_setting(rtwdev, bw, RF_PATH_B);
 +	}
 +
-+	if (bw == RTW89_CHANNEL_WIDTH_5 || bw == RTW89_CHANNEL_WIDTH_10) {
-+		rtw89_phy_write32_mask(rtwdev, 0xc0ec, 0x6000, 0x1);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1ec, 0x6000, 0x1);
-+	} else if (bw == RTW89_CHANNEL_WIDTH_20 || bw == RTW89_CHANNEL_WIDTH_40) {
-+		rtw89_phy_write32_mask(rtwdev, 0xc0ec, 0x6000, 0x2);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1ec, 0x6000, 0x2);
-+	} else {
-+		rtw89_phy_write32_mask(rtwdev, 0xc0ec, 0x6000, 0x0);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1ec, 0x6000, 0x0);
-+	}
 +	rtw89_phy_write32_mask(rtwdev, 0x4c00, BIT(4),
 +			       bw >= RTW89_CHANNEL_WIDTH_40);
 +	rtw89_phy_write32_mask(rtwdev, 0x4cc4, BIT(4),
 +			       bw >= RTW89_CHANNEL_WIDTH_40);
 +	rtw89_phy_write32_mask(rtwdev, 0x4ab0, BIT(0), 1);
-+	if (rtwdev->hal.cv != CHIP_CAV) {
-+		rtw89_phy_write32_mask(rtwdev, 0x12a0, 0xff800000, 0x92);
-+		rtw89_phy_write32_mask(rtwdev, 0x32a0, 0xff800000, 0x92);
-+		rtw89_phy_write32_mask(rtwdev, 0xc000, BIT(18), 0x0);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0d4, GENMASK(27, 26), 0x2);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0d4, GENMASK(14, 11), 0x2);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0d4, GENMASK(10, 7), 0x8);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0d8, GENMASK(8, 5), 0x4);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1d4, GENMASK(27, 26), 0x2);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1d4, GENMASK(14, 11), 0x2);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1d4, GENMASK(10, 7), 0x8);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1d8, GENMASK(8, 5), 0x4);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0c4, GENMASK(21, 17), 0xf);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1c4, GENMASK(21, 17), 0xf);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0e8, GENMASK(31, 16), 0xa);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1e8, GENMASK(31, 16), 0xa);
-+		rtw89_phy_write32_mask(rtwdev, 0xc0ec, GENMASK(23, 16), 0x3);
-+		rtw89_phy_write32_mask(rtwdev, 0xc1ec, GENMASK(23, 16), 0x3);
-+	}
 +
 +	rtw8192xb_edcca_per20_bitmap_sifs(rtwdev, bw, phy_idx);
 +}
@@ -1691,6 +1821,8 @@ index 0000000..9288806
 +
 +	rtw8192xb_bb_macid_ctrl_init(rtwdev, RTW89_PHY_0);
 +	rtw8192xb_bb_gpio_init(rtwdev);
++	rtw89_phy_write32_mask(rtwdev, 0x0624, 0x3f, 0xf);
++	rtw89_phy_write32_mask(rtwdev, 0x0608, 0x3f00, 0x9);
 +
 +	gain->offset_base[RTW89_PHY_0] =
 +		rtw89_phy_read32_mask(rtwdev, R_RPL_BIAS_COMP, B_RPL_BIAS_COMP_MASK);
@@ -1727,7 +1859,7 @@ index 0000000..9288806
 +				      B_PD_ARBITER_OFF, 0x1, phy_idx);
 +	}
 +
-+	if (rtw89_is_ap_fw(rtwdev) && rtw8192xb_is_efem(rtwdev)) {
++	if (rtw89_is_ap_fw(rtwdev)) {
 +		u32 lf = chan->band_width == RTW89_CHANNEL_WIDTH_40 ? 12 : 2;
 +		bool mask5m = chan->band_width == RTW89_CHANNEL_WIDTH_40;
 +		bool lower = chan->primary_channel < chan->channel;
@@ -1881,6 +2013,7 @@ index 0000000..9288806
 +	rtw8192xb_dpk_init(rtwdev);
 +	rtw8192xb_txgapk_init(rtwdev);
 +	rtw8192xb_op5k_init(rtwdev);
++	rtw8192xb_lck_init(rtwdev);
 +
 +	rtw8192xb_rfk_rck(rtwdev);
 +	rtw8192xb_rfk_dack(rtwdev);
@@ -1892,12 +2025,19 @@ index 0000000..9288806
 +{
 +	enum rtw89_chanctx_idx chanctx_idx = rtwvif_link->chanctx_idx;
 +	enum rtw89_phy_idx phy_idx = rtwvif_link->phy_idx;
++	u32 tx_en;
++
++	rtw89_chip_stop_sch_tx(rtwdev, rtwvif_link->mac_idx, &tx_en,
++			       RTW89_SCH_TX_SEL_ALL);
++	rtw8192xb_wait_rx_mode(rtwdev);
 +
 +	rtw8192xb_rfk_rx_dck(rtwdev);
 +	rtw8192xb_txgapk(rtwdev, phy_idx);
 +	rtw8192xb_rfk_iqk(rtwdev, phy_idx);
 +	rtw8192xb_tssi(rtwdev, phy_idx, chanctx_idx);
 +	rtw8192xb_dpk(rtwdev, phy_idx, chanctx_idx);
++
++	rtw89_chip_resume_sch_tx(rtwdev, rtwvif_link->mac_idx, tx_en);
 +}
 +
 +static void rtw8192xb_rfk_band_changed(struct rtw89_dev *rtwdev,
@@ -1919,6 +2059,7 @@ index 0000000..9288806
 +	rtw8192xb_dpk_track(rtwdev);
 +	rtw8192xb_tssi_track(rtwdev);
 +	rtw8192xb_op5k_track(rtwdev);
++	rtw8192xb_lck_track(rtwdev);
 +}
 +
 +static u32 rtw8192xb_bb_cal_txpwr_ref(struct rtw89_dev *rtwdev,
@@ -2376,7 +2517,7 @@ index 0000000..9288806
 +static void rtw8192xb_ctrl_nbtg_bt_tx(struct rtw89_dev *rtwdev, bool en,
 +				     enum rtw89_phy_idx phy_idx)
 +{
-+	if (rtw89_is_ap_fw(rtwdev) && rtw8192xb_is_efem(rtwdev))
++	if (rtw89_is_ap_fw(rtwdev))
 +		return;
 +
 +	if (en) {
@@ -2527,7 +2668,7 @@ index 0000000..9288806
 +static void rtw8192xb_ctrl_btg_bt_rx(struct rtw89_dev *rtwdev, bool en,
 +				    enum rtw89_phy_idx phy_idx)
 +{
-+	if (rtw89_is_ap_fw(rtwdev) && rtw8192xb_is_efem(rtwdev))
++	if (rtw89_is_ap_fw(rtwdev))
 +		return;
 +
 +	if (en) {
@@ -3089,8 +3230,8 @@ index 0000000..9288806
 +	.dav_phy_efuse_size	= 0,
 +	.dav_log_efuse_size	= 0,
 +	.efuse_blocks		= NULL,
-+	.phycap_addr		= 0x5a0,
-+	.phycap_size		= 0x40,
++	.phycap_addr		= 0x580,
++	.phycap_size		= 0x70,
 +	.para_ver		= 0x0,
 +	.wlcx_desired		= 0x06000000,
 +	.scbd			= 0x1,
@@ -3112,7 +3253,7 @@ index 0000000..9288806
 +	.low_power_hci_modes	= BIT(RTW89_PS_MODE_CLK_GATED) |
 +				  BIT(RTW89_PS_MODE_PWR_GATED),
 +	.h2c_cctl_func_id	= H2C_FUNC_MAC_CCTLINFO_UD_V1,
-+	.hci_func_en_addr	= R_AX_HCI_FUNC_EN,
++	.hci_func_en_addr	= R_AX_HCI_FUNC_EN_V1,
 +	.h2c_desc_size		= sizeof(struct rtw89_rxdesc_short),
 +	.txwd_body_size		= sizeof(struct rtw89_txwd_body_v1),
 +	.txwd_info_size		= sizeof(struct rtw89_txwd_info),
@@ -3152,11 +3293,10 @@ index 0000000..9288806
 +MODULE_AUTHOR("Realtek Corporation");
 +MODULE_DESCRIPTION("Realtek 802.11ax wireless 8192XB driver");
 +MODULE_LICENSE("Dual BSD/GPL");
-diff --git a/drivers/net/wireless/realtek/rtw89/rtw8192xb.h b/drivers/net/wireless/realtek/rtw89/rtw8192xb.h
-new file mode 100644
-index 0000000..6592f71
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.h
+===================================================================
 --- /dev/null
-+++ b/drivers/net/wireless/realtek/rtw89/rtw8192xb.h
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb.h
 @@ -0,0 +1,53 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +
@@ -3211,12 +3351,11 @@ index 0000000..6592f71
 +extern const struct rtw89_chip_variant rtw8192xb_ap_variant;
 +
 +#endif
-diff --git a/drivers/net/wireless/realtek/rtw89/rtw8192xb_table.c b/drivers/net/wireless/realtek/rtw89/rtw8192xb_table.c
-new file mode 100644
-index 0000000..1c3c4ee
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb_table.c
+===================================================================
 --- /dev/null
-+++ b/drivers/net/wireless/realtek/rtw89/rtw8192xb_table.c
-@@ -0,0 +1,1734 @@
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xb_table.c
+@@ -0,0 +1,1804 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +#include "phy.h"
 +#include "reg.h"
@@ -4674,194 +4813,264 @@ index 0000000..1c3c4ee
 +const s8 rtw89_8192xb_txpwr_lmt_2g[RTW89_2G_BW_NUM][RTW89_NTX_NUM]
 +			 [RTW89_RS_LMT_NUM][RTW89_BF_NUM]
 +			 [RTW89_REGD_NUM][RTW89_2G_CH_NUM] = {
++	[0][0][0][0][0] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 58, 78},
 +	[0][0][0][0][1] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
 +	[0][0][0][0][2] = {80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 72, 58, 127},
 +	[0][0][0][0][3] = {70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 70, 78},
 +	[0][0][0][0][5] = {80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 80, 72, 58, 127},
 +	[0][0][0][0][7] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][0][0][0][12] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][0][1][0][0] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 56, 52, 127},
 +	[0][0][1][0][1] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
 +	[0][0][1][0][2] = {78, 78, 80, 80, 80, 80, 80, 80, 80, 76, 76, 56, 52, 127},
 +	[0][0][1][0][3] = {76, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 127},
 +	[0][0][1][0][5] = {78, 78, 80, 80, 80, 80, 80, 80, 80, 76, 76, 56, 52, 127},
 +	[0][0][1][0][7] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][0][1][0][12] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][0][2][0][0] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 56, 52, 127},
 +	[0][0][2][0][1] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
 +	[0][0][2][0][2] = {78, 78, 80, 80, 80, 80, 80, 80, 78, 74, 74, 56, 52, 127},
 +	[0][0][2][0][3] = {78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 78, 127},
 +	[0][0][2][0][5] = {78, 78, 80, 80, 80, 80, 80, 80, 78, 74, 74, 56, 52, 127},
 +	[0][0][2][0][7] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][0][2][0][12] = {60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127},
++	[0][1][0][0][0] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 44, 66},
 +	[0][1][0][0][1] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
 +	[0][1][0][0][2] = {76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 56, 44, 127},
 +	[0][1][0][0][3] = {58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 58, 66},
 +	[0][1][0][0][5] = {76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 76, 56, 44, 127},
 +	[0][1][0][0][7] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][0][0][12] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][1][0][0] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 44, 127},
 +	[0][1][1][0][1] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
 +	[0][1][1][0][2] = {64, 64, 68, 72, 80, 80, 80, 72, 68, 64, 64, 48, 44, 127},
 +	[0][1][1][0][3] = {66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 66, 127},
 +	[0][1][1][0][5] = {64, 64, 68, 72, 80, 80, 80, 72, 68, 64, 64, 48, 44, 127},
 +	[0][1][1][0][7] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][1][0][12] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][2][0][0] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 44, 127},
 +	[0][1][2][0][1] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
 +	[0][1][2][0][2] = {60, 60, 64, 68, 74, 80, 76, 68, 64, 60, 60, 48, 44, 127},
 +	[0][1][2][0][3] = {68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 127},
 +	[0][1][2][0][5] = {60, 60, 64, 68, 74, 80, 76, 68, 64, 60, 60, 48, 44, 127},
 +	[0][1][2][0][7] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][2][0][12] = {48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127},
++	[0][1][2][1][0] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127},
 +	[0][1][2][1][1] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127},
 +	[0][1][2][1][2] = {60, 60, 64, 68, 74, 80, 76, 68, 64, 60, 60, 48, 44, 127},
 +	[0][1][2][1][3] = {68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 127},
 +	[0][1][2][1][5] = {60, 60, 64, 68, 74, 80, 76, 68, 64, 60, 60, 48, 44, 127},
 +	[0][1][2][1][7] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127},
++	[0][1][2][1][12] = {36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127},
++	[1][0][0][0][0] = {127, 127, 52, 52, 52, 60, 52, 52, 52, 44, 32, 127, 127, 127},
 +	[1][0][0][0][1] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
 +	[1][0][0][0][2] = {127, 127, 52, 52, 52, 68, 52, 52, 52, 44, 32, 127, 127, 127},
 +	[1][0][0][0][3] = {127, 127, 78, 78, 78, 78, 78, 78, 78, 78, 74, 127, 127, 127},
 +	[1][0][0][0][5] = {127, 127, 52, 52, 52, 68, 52, 52, 52, 44, 32, 127, 127, 127},
 +	[1][0][0][0][7] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
++	[1][0][0][0][12] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
++	[1][0][2][0][0] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
 +	[1][0][2][0][1] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
 +	[1][0][2][0][2] = {127, 127, 72, 72, 74, 74, 74, 70, 70, 70, 68, 127, 127, 127},
 +	[1][0][2][0][3] = {127, 127, 76, 76, 76, 76, 76, 76, 76, 76, 76, 127, 127, 127},
 +	[1][0][2][0][5] = {127, 127, 72, 72, 74, 74, 74, 70, 70, 70, 68, 127, 127, 127},
 +	[1][0][2][0][7] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
++	[1][0][2][0][12] = {127, 127, 60, 60, 60, 60, 60, 60, 60, 60, 60, 127, 127, 127},
++	[1][1][0][0][0] = {127, 127, 48, 48, 48, 48, 36, 36, 36, 32, 32, 127, 127, 127},
 +	[1][1][0][0][1] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
 +	[1][1][0][0][2] = {127, 127, 48, 48, 48, 64, 36, 36, 36, 32, 32, 127, 127, 127},
 +	[1][1][0][0][3] = {127, 127, 66, 66, 66, 66, 66, 66, 66, 66, 66, 127, 127, 127},
 +	[1][1][0][0][5] = {127, 127, 48, 48, 48, 64, 36, 36, 36, 32, 32, 127, 127, 127},
 +	[1][1][0][0][7] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
++	[1][1][0][0][12] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
++	[1][1][2][0][0] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 44, 40, 127, 127, 127},
 +	[1][1][2][0][1] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
 +	[1][1][2][0][2] = {127, 127, 56, 56, 60, 68, 60, 56, 56, 44, 40, 127, 127, 127},
 +	[1][1][2][0][3] = {127, 127, 68, 68, 68, 68, 68, 68, 68, 68, 68, 127, 127, 127},
 +	[1][1][2][0][5] = {127, 127, 56, 56, 60, 68, 60, 56, 56, 44, 40, 127, 127, 127},
 +	[1][1][2][0][7] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
++	[1][1][2][0][12] = {127, 127, 48, 48, 48, 48, 48, 48, 48, 48, 48, 127, 127, 127},
++	[1][1][2][1][0] = {127, 127, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127, 127, 127},
 +	[1][1][2][1][1] = {127, 127, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127, 127, 127},
 +	[1][1][2][1][2] = {127, 127, 56, 56, 60, 68, 60, 56, 56, 44, 40, 127, 127, 127},
 +	[1][1][2][1][3] = {127, 127, 68, 68, 68, 68, 68, 68, 68, 68, 68, 127, 127, 127},
 +	[1][1][2][1][5] = {127, 127, 56, 56, 60, 68, 60, 56, 56, 44, 40, 127, 127, 127},
 +	[1][1][2][1][7] = {127, 127, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127, 127, 127},
++	[1][1][2][1][12] = {127, 127, 36, 36, 36, 36, 36, 36, 36, 36, 36, 127, 127, 127},
 +};
 +
 +const s8 rtw89_8192xb_txpwr_lmt_5g[RTW89_5G_BW_NUM][RTW89_NTX_NUM]
 +			 [RTW89_RS_LMT_NUM][RTW89_BF_NUM]
 +			 [RTW89_REGD_NUM][RTW89_5G_CH_NUM] = {
++	[0][0][1][0][0] = {60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 78, 30, -128, 30, -128, 30, -128, 30, -128, 30, -128, 80, -128, 80, -128, 80},
 +	[0][0][1][0][1] = {60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 127, 30, -128, 30, -128, 30, -128, 30, -128, 30, -128, 127, -128, 127, -128, 127},
 +	[0][0][1][0][2] = {80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, 78, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 72, -128, 80, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80},
 +	[0][0][1][0][3] = {62, -128, 62, -128, 62, -128, 62, -128, 64, -128, 64, -128, 64, -128, 62, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][0][1][0][5] = {62, -128, 62, -128, 62, -128, 62, -128, 66, -128, 66, -128, 66, -128, 66, 78, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127, -128, 80, -128, 80, -128, 72, -128, 80, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127},
 +	[0][0][1][0][7] = {60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 127, -128, 127, -128, 127, -128, 60, -128, 60, -128, 60, -128, 78, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][0][1][0][12] = {60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 60, 60, -128, 60, -128, 60, -128, 60, -128, 60, -128, 127, -128, 127, -128, 127, -128, 60, -128, 60, -128, 60, -128, 78, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][0][2][0][0] = {62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 78, 30, -128, 30, -128, 30, -128, 30, -128, 30, -128, 80, -128, 80, -128, 80},
 +	[0][0][2][0][1] = {62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 127, 30, -128, 30, -128, 30, -128, 30, -128, 30, -128, 127, -128, 127, -128, 127},
 +	[0][0][2][0][2] = {80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, 76, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 72, -128, 80, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 80},
 +	[0][0][2][0][3] = {64, -128, 64, -128, 64, -128, 64, -128, 64, -128, 64, -128, 64, -128, 64, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 78, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][0][2][0][5] = {66, -128, 66, -128, 66, -128, 66, -128, 66, -128, 66, -128, 66, -128, 66, 76, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127, -128, 80, -128, 80, -128, 72, -128, 80, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127},
 +	[0][0][2][0][7] = {62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 127, -128, 127, -128, 127, -128, 62, -128, 62, -128, 62, -128, 78, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][0][2][0][12] = {62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 127, -128, 127, -128, 127, -128, 62, -128, 62, -128, 62, -128, 78, 78, -128, 78, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][1][0][0] = {42, -128, 42, -128, 42, -128, 42, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 70, 18, -128, 16, -128, 18, -128, 16, -128, 18, -128, 58, -128, 58, -128, 58},
 +	[0][1][1][0][1] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, 18, -128, 18, -128, 18, -128, 18, -128, 18, -128, 127, -128, 127, -128, 127},
 +	[0][1][1][0][2] = {70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, 68, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 68, -128, 70, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 58, -128, 58, -128, 58},
 +	[0][1][1][0][3] = {50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, 70, -128, 72, -128, 72, -128, 72, -128, 72, -128, 70, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][1][1][0][5] = {42, -128, 42, -128, 42, -128, 42, -128, 54, -128, 54, -128, 54, -128, 54, 68, -128, 70, -128, 70, -128, 70, -128, 70, -128, 127, -128, 127, -128, 127, -128, 70, -128, 70, -128, 68, -128, 70, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127},
 +	[0][1][1][0][7] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, -128, 127, -128, 127, -128, 48, -128, 48, -128, 48, -128, 72, 74, -128, 16, -128, 78, -128, 16, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][1][0][12] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, -128, 127, -128, 127, -128, 48, -128, 48, -128, 48, -128, 72, 74, -128, 16, -128, 78, -128, 16, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][2][0][0] = {44, -128, 44, -128, 44, -128, 44, -128, 50, -128, 50, -128, 50, -128, 50, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 72, 18, -128, 18, -128, 18, -128, 18, -128, 18, -128, 60, -128, 60, -128, 60},
 +	[0][1][2][0][1] = {50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 127, 18, -128, 18, -128, 18, -128, 18, -128, 18, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][0][2] = {72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, 70, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 68, -128, 72, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 60, -128, 60, -128, 60},
 +	[0][1][2][0][3] = {52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][0][5] = {44, -128, 44, -128, 44, -128, 44, -128, 54, -128, 54, -128, 54, -128, 54, 70, -128, 72, -128, 72, -128, 72, -128, 72, -128, 127, -128, 127, -128, 127, -128, 72, -128, 72, -128, 68, -128, 72, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][0][7] = {50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 127, -128, 127, -128, 127, -128, 50, -128, 50, -128, 50, -128, 72, 76, -128, 76, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][2][0][12] = {50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 127, -128, 127, -128, 127, -128, 50, -128, 50, -128, 50, -128, 72, 76, -128, 76, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][2][1][0] = {38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 70, 6, -128, 6, -128, 6, -128, 6, -128, 6, -128, 60, -128, 60, -128, 60},
 +	[0][1][2][1][1] = {38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 127, 6, -128, 6, -128, 6, -128, 6, -128, 6, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][1][2] = {70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 68, -128, 68, -128, 68, -128, 68, -128, 68, -128, 68, -128, 70, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 60, -128, 60, -128, 60},
 +	[0][1][2][1][3] = {52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, -128, 72, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][1][5] = {42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 127, -128, 127, -128, 127, -128, 68, -128, 68, -128, 68, -128, 70, 80, -128, 80, -128, 80, -128, 80, -128, 80, -128, 127, -128, 127, -128, 127},
 +	[0][1][2][1][7] = {38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 127, -128, 127, -128, 127, -128, 38, -128, 38, -128, 38, -128, 72, 76, -128, 76, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[0][1][2][1][12] = {38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 127, -128, 127, -128, 127, -128, 38, -128, 38, -128, 38, -128, 72, 76, -128, 76, -128, 78, -128, 78, -128, 78, -128, 127, -128, 127, -128, 127},
++	[1][0][2][0][0] = {-128, 64, -128, -128, -128, 64, -128, -128, -128, 64, -128, -128, -128, 64, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 76, -128, -128, 30, -128, -128, -128, 30, -128, -128, -128, 80, -128, -128, -128, 72, -128},
 +	[1][0][2][0][1] = {-128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 127, -128, -128, 30, -128, -128, -128, 30, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][0][2][0][2] = {-128, 68, -128, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 68, -128, -128, 66, -128, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 78, -128, -128, -128, 80, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 72, -128},
 +	[1][0][2][0][3] = {-128, 64, -128, -128, -128, 64, -128, -128, -128, 64, -128, -128, -128, 64, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 76, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][0][2][0][5] = {-128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, 66, -128, -128, -128, 80, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 78, -128, -128, -128, 80, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][0][2][0][7] = {-128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 66, -128, -128, -128, 76, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[1][0][2][0][12] = {-128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 66, -128, -128, 66, -128, -128, -128, 66, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 66, -128, -128, -128, 76, -128, -128, 76, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[1][1][2][0][0] = {-128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 72, -128, -128, 18, -128, -128, -128, 18, -128, -128, -128, 70, -128, -128, -128, 68, -128},
 +	[1][1][2][0][1] = {-128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 127, -128, -128, 18, -128, -128, -128, 18, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][0][2] = {-128, 64, -128, -128, -128, 78, -128, -128, -128, 78, -128, -128, -128, 64, -128, -128, 58, -128, -128, -128, 78, -128, -128, -128, 78, -128, -128, -128, 78, -128, -128, -128, 70, -128, -128, -128, 78, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 70, -128, -128, -128, 68, -128},
 +	[1][1][2][0][3] = {-128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][0][5] = {-128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, 58, -128, -128, -128, 78, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 70, -128, -128, -128, 78, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][0][7] = {-128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 54, -128, -128, -128, 76, -128, -128, 74, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[1][1][2][0][12] = {-128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 54, -128, -128, 54, -128, -128, -128, 54, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 54, -128, -128, -128, 76, -128, -128, 74, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[1][1][2][1][0] = {-128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 70, -128, -128, 6, -128, -128, -128, 6, -128, -128, -128, 70, -128, -128, -128, 68, -128},
 +	[1][1][2][1][1] = {-128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 127, -128, -128, 6, -128, -128, -128, 6, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][1][2] = {-128, 64, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, -128, 64, -128, -128, 58, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 70, -128, -128, -128, 68, -128},
 +	[1][1][2][1][3] = {-128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, -128, 52, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, -128, 72, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][1][5] = {-128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, 58, -128, -128, -128, 70, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 70, -128, -128, -128, 70, -128, -128, 80, -128, -128, -128, 80, -128, -128, -128, 127, -128, -128, -128, 127, -128},
 +	[1][1][2][1][7] = {-128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 42, -128, -128, -128, 72, -128, -128, 74, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[1][1][2][1][12] = {-128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 42, -128, -128, 42, -128, -128, -128, 42, -128, -128, -128, 127, -128, -128, -128, 127, -128, -128, -128, 42, -128, -128, -128, 72, -128, -128, 74, -128, -128, -128, 76, -128, -128, -128, 127, -128, -128, -128, 127, -128},
++	[2][0][2][0][0] = {-128, -128, -128, 64, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 64, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 30, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128},
 +	[2][0][2][0][1] = {-128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, 30, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][0][2][0][2] = {-128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 68, -128, -128, -128, -128, -128, -128, 64, -128, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128},
 +	[2][0][2][0][3] = {-128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][0][2][0][5] = {-128, -128, -128, 64, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 64, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][0][2][0][7] = {-128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
++	[2][0][2][0][12] = {-128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, 66, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
++	[2][1][2][0][0] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 18, -128, -128, -128, -128, -128, -128, -128, 60, -128, -128, -128},
 +	[2][1][2][0][1] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, 18, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][0][2] = {-128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 64, -128, -128, -128, -128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 60, -128, -128, -128},
 +	[2][1][2][0][3] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][0][5] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][0][7] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
++	[2][1][2][0][12] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
++	[2][1][2][1][0] = {-128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 70, -128, -128, -128, -128, -128, -128, 6, -128, -128, -128, -128, -128, -128, -128, 60, -128, -128, -128},
 +	[2][1][2][1][1] = {-128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, 6, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][1][2] = {-128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 64, -128, -128, -128, -128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 70, -128, -128, -128, -128, -128, -128, -128, 70, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 60, -128, -128, -128},
 +	[2][1][2][1][3] = {-128, -128, -128, 54, -128, -128, -128, -128, -128, -128, -128, 54, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][1][5] = {-128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, 58, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 70, -128, -128, -128, -128, -128, -128, 76, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +	[2][1][2][1][7] = {-128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
++	[2][1][2][1][12] = {-128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, 42, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, 72, -128, -128, -128, -128, -128, -128, -128, 127, -128, -128, -128},
 +};
 +
 +const s8 rtw89_8192xb_txpwr_lmt_ru_2g[RTW89_RU_NUM][RTW89_NTX_NUM]
 +				 [RTW89_REGD_NUM][RTW89_2G_CH_NUM] = {
++	[0][0][0] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
 +	[0][0][1] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
 +	[0][0][2] = {68, 68, 72, 76, 76, 84, 74, 74, 70, 66, 66, 56, 32, 127},
 +	[0][0][3] = {42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 42, 127},
 +	[0][0][5] = {68, 68, 72, 76, 76, 84, 74, 74, 70, 66, 66, 56, 32, 127},
 +	[0][0][7] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
++	[0][0][12] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
++	[0][1][0] = {20, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 20, 127},
 +	[0][1][1] = {20, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 20, 127},
 +	[0][1][2] = {62, 62, 66, 70, 74, 74, 72, 68, 64, 60, 60, 52, 30, 127},
 +	[0][1][3] = {32, 32, 32, 32, 32, 32, 30, 32, 32, 32, 32, 32, 30, 127},
 +	[0][1][5] = {62, 62, 66, 70, 74, 74, 72, 68, 64, 60, 60, 52, 30, 127},
 +	[0][1][7] = {20, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 20, 127},
++	[0][1][12] = {20, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 22, 20, 127},
++	[1][0][0] = {42, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 38, 127},
 +	[1][0][1] = {42, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
 +	[1][0][2] = {78, 78, 82, 84, 84, 84, 78, 78, 78, 74, 74, 72, 38, 127},
 +	[1][0][3] = {52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 127},
 +	[1][0][5] = {78, 78, 82, 84, 84, 84, 78, 78, 78, 74, 74, 72, 38, 127},
 +	[1][0][7] = {42, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
++	[1][0][12] = {42, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
++	[1][1][0] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
 +	[1][1][1] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
 +	[1][1][2] = {66, 66, 70, 74, 74, 74, 74, 74, 70, 66, 66, 48, 32, 127},
 +	[1][1][3] = {40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 127},
 +	[1][1][5] = {66, 66, 70, 74, 74, 74, 74, 74, 70, 66, 66, 48, 32, 127},
 +	[1][1][7] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
++	[1][1][12] = {32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 127},
++	[2][0][0] = {56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 127},
 +	[2][0][1] = {56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 127},
 +	[2][0][2] = {78, 78, 80, 80, 80, 84, 76, 76, 76, 74, 74, 66, 56, 127},
 +	[2][0][3] = {64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 64, 127},
 +	[2][0][5] = {78, 78, 80, 80, 80, 84, 76, 76, 76, 74, 74, 66, 56, 127},
 +	[2][0][7] = {56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 127},
++	[2][0][12] = {56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 56, 127},
++	[2][1][0] = {44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
 +	[2][1][1] = {44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
 +	[2][1][2] = {70, 70, 74, 78, 80, 80, 78, 78, 74, 70, 70, 60, 44, 127},
 +	[2][1][3] = {52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 52, 127},
 +	[2][1][5] = {70, 70, 74, 78, 80, 80, 78, 78, 74, 70, 70, 60, 44, 127},
 +	[2][1][7] = {44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
++	[2][1][12] = {44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 44, 42, 127},
 +};
 +
 +const s8 rtw89_8192xb_txpwr_lmt_ru_5g[RTW89_RU_NUM][RTW89_NTX_NUM]
 +				 [RTW89_REGD_NUM][RTW89_5G_CH_NUM] = {
++	[0][0][0] = {24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 44, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 32, -128, 32, -128, 32},
 +	[0][0][1] = {24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 127, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 127, -128, 127, -128, 127},
 +	[0][0][2] = {52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 52, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 32, -128, 32, -128, 32},
 +	[0][0][3] = {26, -128, 26, -128, 26, -128, 26, -128, 26, -128, 26, -128, 24, -128, 24, 46, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 44, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][0][5] = {24, -128, 24, -128, 24, -128, 24, -128, 52, -128, 52, -128, 52, -128, 52, 52, -128, 52, -128, 52, -128, 52, -128, 52, -128, 127, -128, 127, -128, 127, -128, 52, -128, 52, -128, 52, -128, 52, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +	[0][0][7] = {24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 127, -128, 127, -128, 127, -128, 24, -128, 24, -128, 24, -128, 52, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[0][0][12] = {24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 24, 24, -128, 24, -128, 24, -128, 24, -128, 24, -128, 127, -128, 127, -128, 127, -128, 24, -128, 24, -128, 24, -128, 52, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[0][1][0] = {12, -128, 4, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 34, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 20, -128, 20, -128, 20},
 +	[0][1][1] = {12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 127, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 127, -128, 127, -128, 127},
 +	[0][1][2] = {34, -128, 38, -128, 34, -128, 34, -128, 34, -128, 34, -128, 38, -128, 34, 34, -128, 34, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 38, -128, 34, -128, 34, -128, 38, 82, -128, 82, -128, 82, -128, 82, -128, 82, -128, 20, -128, 20, -128, 20},
 +	[0][1][3] = {12, -128, 12, -128, 14, -128, 14, -128, 14, -128, 14, -128, 12, -128, 12, 32, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[0][1][5] = {0, -128, 4, -128, 0, -128, 0, -128, 34, -128, 34, -128, 38, -128, 34, 34, -128, 34, -128, 38, -128, 38, -128, 38, -128, 127, -128, 127, -128, 127, -128, 34, -128, 34, -128, 34, -128, 38, 82, -128, 82, -128, 82, -128, 82, -128, 82, -128, 127, -128, 127, -128, 127},
 +	[0][1][7] = {12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 127, -128, 127, -128, 127, -128, 12, -128, 12, -128, 12, -128, 38, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[0][1][12] = {12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 12, 12, -128, 12, -128, 12, -128, 12, -128, 12, -128, 127, -128, 127, -128, 127, -128, 12, -128, 12, -128, 12, -128, 38, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[1][0][0] = {34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 52, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 44, -128, 44, -128, 44},
 +	[1][0][1] = {34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 127, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 127, -128, 127, -128, 127},
 +	[1][0][2] = {62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 64, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 64, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 44, -128, 44, -128, 44},
 +	[1][0][3] = {36, -128, 36, -128, 34, -128, 34, -128, 36, -128, 36, -128, 36, -128, 36, 54, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 58, -128, 52, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[1][0][5] = {36, -128, 36, -128, 36, -128, 36, -128, 62, -128, 62, -128, 64, -128, 62, 62, -128, 62, -128, 62, -128, 62, -128, 62, -128, 127, -128, 127, -128, 127, -128, 62, -128, 62, -128, 62, -128, 64, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +	[1][0][7] = {34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 127, -128, 127, -128, 127, -128, 34, -128, 34, -128, 34, -128, 64, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[1][0][12] = {34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 34, 34, -128, 34, -128, 34, -128, 34, -128, 34, -128, 127, -128, 127, -128, 127, -128, 34, -128, 34, -128, 34, -128, 64, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[1][1][0] = {10, -128, 14, -128, 10, -128, 10, -128, 20, -128, 20, -128, 22, -128, 22, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 42, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 32, -128, 32, -128, 32},
 +	[1][1][1] = {22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 127, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 127, -128, 127, -128, 127},
 +	[1][1][2] = {42, -128, 44, -128, 42, -128, 42, -128, 44, -128, 44, -128, 46, -128, 42, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 40, -128, 40, -128, 48, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 32, -128, 32, -128, 32},
 +	[1][1][3] = {22, -128, 22, -128, 20, -128, 20, -128, 20, -128, 20, -128, 22, -128, 22, 42, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 44, -128, 42, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[1][1][5] = {10, -128, 14, -128, 10, -128, 10, -128, 44, -128, 44, -128, 46, -128, 40, 42, -128, 42, -128, 42, -128, 42, -128, 42, -128, 127, -128, 127, -128, 127, -128, 38, -128, 38, -128, 38, -128, 48, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +	[1][1][7] = {22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 127, -128, 127, -128, 127, -128, 22, -128, 22, -128, 22, -128, 48, 82, -128, 82, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[1][1][12] = {22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 22, 22, -128, 22, -128, 22, -128, 22, -128, 22, -128, 127, -128, 127, -128, 127, -128, 22, -128, 22, -128, 22, -128, 48, 82, -128, 82, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[2][0][0] = {46, -128, 46, -128, 46, -128, 46, -128, 48, -128, 48, -128, 46, -128, 46, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 66, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 56, -128, 56, -128, 56},
 +	[2][0][1] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, 28, -128, 28, -128, 28, -128, 28, -128, 28, -128, 127, -128, 127, -128, 127},
 +	[2][0][2] = {70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 72, -128, 72, -128, 70, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 56, -128, 56, -128, 56},
 +	[2][0][3] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 46, -128, 46, 68, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 66, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[2][0][5] = {46, -128, 46, -128, 46, -128, 46, -128, 66, -128, 66, -128, 66, -128, 66, 70, -128, 70, -128, 70, -128, 70, -128, 70, -128, 127, -128, 127, -128, 127, -128, 72, -128, 72, -128, 72, -128, 70, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +	[2][0][7] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, -128, 127, -128, 127, -128, 48, -128, 48, -128, 48, -128, 76, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[2][0][12] = {48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 48, 48, -128, 48, -128, 48, -128, 48, -128, 48, -128, 127, -128, 127, -128, 127, -128, 48, -128, 48, -128, 48, -128, 76, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[2][1][0] = {20, -128, 18, -128, 22, -128, 22, -128, 34, -128, 34, -128, 36, -128, 36, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 50, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 44, -128, 44, -128, 44},
 +	[2][1][1] = {36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 127, 16, -128, 16, -128, 16, -128, 16, -128, 16, -128, 127, -128, 127, -128, 127},
 +	[2][1][2] = {50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 52, -128, 52, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 50, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 44, -128, 44, -128, 44},
 +	[2][1][3] = {36, -128, 36, -128, 36, -128, 36, -128, 34, -128, 34, -128, 36, -128, 36, 54, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 56, -128, 54, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127, -128, 127},
 +	[2][1][5] = {20, -128, 18, -128, 22, -128, 22, -128, 50, -128, 50, -128, 52, -128, 52, 50, -128, 50, -128, 50, -128, 50, -128, 50, -128, 127, -128, 127, -128, 127, -128, 50, -128, 50, -128, 50, -128, 50, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +	[2][1][7] = {36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 127, -128, 127, -128, 127, -128, 36, -128, 36, -128, 36, -128, 60, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
++	[2][1][12] = {36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 36, 36, -128, 36, -128, 36, -128, 36, -128, 36, -128, 127, -128, 127, -128, 127, -128, 36, -128, 36, -128, 36, -128, 60, 84, -128, 84, -128, 84, -128, 84, -128, 84, -128, 127, -128, 127, -128, 127},
 +};
 +
 +const u8 rtw89_8192xb_tx_shape_lmt[RTW89_BAND_NUM][RTW89_RS_TX_SHAPE_NUM][RTW89_REGD_NUM] = {
@@ -4951,11 +5160,10 @@ index 0000000..1c3c4ee
 +		.lmt_ru = &rtw89_8192xb_tx_shape_lmt_ru,
 +	},
 +};
-diff --git a/drivers/net/wireless/realtek/rtw89/rtw8192xbe.c b/drivers/net/wireless/realtek/rtw89/rtw8192xbe.c
-new file mode 100644
-index 0000000..2afdb5e
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xbe.c
+===================================================================
 --- /dev/null
-+++ b/drivers/net/wireless/realtek/rtw89/rtw8192xbe.c
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/rtw8192xbe.c
 @@ -0,0 +1,107 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
 +
@@ -5064,3 +5272,156 @@ index 0000000..2afdb5e
 +MODULE_AUTHOR("Realtek Corporation");
 +MODULE_DESCRIPTION("Realtek 802.11ax wireless 8192XBE driver");
 +MODULE_LICENSE("Dual BSD/GPL");
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/mac.c
+===================================================================
+--- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/mac.c
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/mac.c
+@@ -5875,7 +5875,7 @@ rtw89_mac_c2h_tx_rpt(struct rtw89_dev *r
+ 		rpt = (const struct rtw89_c2h_mac_tx_rpt *)c2h->data;
+ 		sw_define = le32_get_bits(rpt->w2, RTW89_C2H_MAC_TX_RPT_W2_SW_DEFINE);
+ 		tx_status = le32_get_bits(rpt->w2, RTW89_C2H_MAC_TX_RPT_W2_TX_STATE);
+-		if (rtwdev->chip->chip_id == RTL8852C)
++		if (rtw89_is_rtl8852c_mac(rtwdev))
+ 			txcnt = le32_get_bits(rpt->w5,
+ 					      RTW89_C2H_MAC_TX_RPT_W5_DATA_TX_CNT_V1);
+ 		else
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/debug.c
+===================================================================
+--- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/debug.c
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/debug.c
+@@ -1076,7 +1076,7 @@ rtw89_debug_priv_mac_reg_dump_select(str
+ 		return -EINVAL;
+ 	}
+ 
+-	if (sel == RTW89_DBG_SEL_MAC_30 && chip->chip_id != RTL8852C) {
++	if (sel == RTW89_DBG_SEL_MAC_30 && !rtw89_is_rtl8852c_mac(rtwdev)) {
+ 		rtw89_info(rtwdev, "sel %d is address hole on chip %d\n", sel,
+ 			   chip->chip_id);
+ 		return -EINVAL;
+@@ -1246,7 +1246,7 @@ rtw89_debug_priv_mac_mem_dump_get(struct
+ 	if (debugfs_priv->mac_mem.sel >= RTW89_MAC_MEM_NUM)
+ 		return -ENOENT;
+ 
+-	if (rtwdev->chip->chip_id == RTL8852C) {
++	if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 		switch (debugfs_priv->mac_mem.sel) {
+ 		case RTW89_MAC_MEM_TXD_FIFO_0_V1:
+ 		case RTW89_MAC_MEM_TXD_FIFO_1_V1:
+@@ -1429,7 +1429,6 @@ out:
+ static int rtw89_debug_mac_dump_dmac_dbg(struct rtw89_dev *rtwdev,
+ 					 char *buf, size_t bufsz)
+ {
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+ 	char *p = buf, *end = buf + bufsz;
+ 	u32 dmac_err;
+ 	int i, ret;
+@@ -1450,7 +1449,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 			       rtw89_read32(rtwdev, R_AX_WDE_ERR_FLAG_CFG_NUM1));
+ 		p += scnprintf(p, end - p, "R_AX_PLE_ERR_FLAG_CFG=0x%08x\n",
+ 			       rtw89_read32(rtwdev, R_AX_PLE_ERR_FLAG_CFG_NUM1));
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_PLE_ERRFLAG_MSG=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_PLE_ERRFLAG_MSG));
+@@ -1471,7 +1470,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 			       rtw89_read32(rtwdev, R_AX_WDRLS_ERR_IMR));
+ 		p += scnprintf(p, end - p, "R_AX_WDRLS_ERR_ISR=0x%08x\n",
+ 			       rtw89_read32(rtwdev, R_AX_WDRLS_ERR_ISR));
+-		if (chip->chip_id == RTL8852C)
++		if (rtw89_is_rtl8852c_mac(rtwdev))
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_RPQ_RXBD_IDX=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_RPQ_RXBD_IDX_V1));
+@@ -1482,7 +1481,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 	}
+ 
+ 	if (dmac_err & B_AX_WSEC_ERR_FLAG) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_SEC_ERR_IMR=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_SEC_ERROR_FLAG_IMR));
+@@ -1590,7 +1589,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 	}
+ 
+ 	if (dmac_err & B_AX_TXPKTCTRL_ERR_FLAG) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_TXPKTCTL_B0_ERRFLAG_IMR=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_TXPKTCTL_B0_ERRFLAG_IMR));
+@@ -1638,7 +1637,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 			       rtw89_read32(rtwdev, R_AX_PL_CPUQ_OP_2));
+ 		p += scnprintf(p, end - p, "R_AX_PL_CPUQ_OP_STATUS=0x%08x\n",
+ 			       rtw89_read32(rtwdev, R_AX_PL_CPUQ_OP_STATUS));
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p, "R_AX_RX_CTRL0=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_RX_CTRL0));
+ 			p += scnprintf(p, end - p, "R_AX_RX_CTRL1=0x%08x\n",
+@@ -1687,7 +1686,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 	}
+ 
+ 	if (dmac_err & B_AX_BBRPT_ERR_FLAG) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_BBRPT_COM_ERR_IMR=0x%08x\n",
+ 				       rtw89_read32(rtwdev, R_AX_BBRPT_COM_ERR_IMR));
+@@ -1725,7 +1724,7 @@ static int rtw89_debug_mac_dump_dmac_dbg
+ 		}
+ 	}
+ 
+-	if (dmac_err & B_AX_HAXIDMA_ERR_FLAG && chip->chip_id == RTL8852C) {
++	if (dmac_err & B_AX_HAXIDMA_ERR_FLAG && rtw89_is_rtl8852c_mac(rtwdev)) {
+ 		p += scnprintf(p, end - p, "R_AX_HAXIDMA_ERR_IMR=0x%08x\n",
+ 			       rtw89_read32(rtwdev, R_AX_HAXI_IDCT_MSK));
+ 		p += scnprintf(p, end - p, "R_AX_HAXIDMA_ERR_ISR=0x%08x\n",
+@@ -1740,7 +1739,6 @@ static int rtw89_debug_mac_dump_cmac_err
+ 					 char *buf, size_t bufsz,
+ 					 enum rtw89_mac_idx band)
+ {
+-	const struct rtw89_chip_info *chip = rtwdev->chip;
+ 	char *p = buf, *end = buf + bufsz;
+ 	u32 offset = 0;
+ 	u32 cmac_err;
+@@ -1787,7 +1785,7 @@ static int rtw89_debug_mac_dump_cmac_err
+ 	}
+ 
+ 	if (cmac_err & B_AX_DMA_TOP_ERR_IND) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_RX_ERR_FLAG [%d]=0x%08x\n", band,
+ 				       rtw89_read32(rtwdev, R_AX_RX_ERR_FLAG + offset));
+@@ -1803,7 +1801,7 @@ static int rtw89_debug_mac_dump_cmac_err
+ 	}
+ 
+ 	if (cmac_err & B_AX_DMA_TOP_ERR_IND || cmac_err & B_AX_WMAC_RX_ERR_IND) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_PHYINFO_ERR_ISR [%d]=0x%08x\n",
+ 				       band,
+@@ -1830,7 +1828,7 @@ static int rtw89_debug_mac_dump_cmac_err
+ 	}
+ 
+ 	if (cmac_err & B_AX_WMAC_TX_ERR_IND) {
+-		if (chip->chip_id == RTL8852C) {
++		if (rtw89_is_rtl8852c_mac(rtwdev)) {
+ 			p += scnprintf(p, end - p,
+ 				       "R_AX_TRXPTCL_ERROR_INDICA [%d]=0x%08x\n",
+ 				       band,
+Index: backports-7.2/drivers/net/wireless/realtek/rtw89/core.h
+===================================================================
+--- backports-7.2.orig/drivers/net/wireless/realtek/rtw89/core.h
++++ backports-7.2/drivers/net/wireless/realtek/rtw89/core.h
+@@ -3630,6 +3630,7 @@ struct rtw89_efuse {
+ 	u8 rfe_type;
+ 	char country_code[2];
+ 	u8 adc_td;
++	u8 ft_pass;
+ 	u8 bt_setting_2;
+ 	u8 bt_setting_3;
+ 	u8 sn[RTW89_EFUSE_SN_LEN];
