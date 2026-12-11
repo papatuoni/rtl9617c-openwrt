@@ -167,10 +167,16 @@ if [ "$DRY" != 1 ]; then
     # KernelPackage/rtl9617c-wfo(=kmod-rtl9617c-wfo)，根本没有裸 rtl9617c-wfo 这一项，
     # 拿目录名去 grep feeds list 会误杀。改成：submodule 包查 Makefile 文件，
     # 普通包才查 feeds list 包名。
+    # R 修复：openwrt-fttr 是"聚合目录"，根下没有 Makefile，包在子目录里
+    # （feeds 收集日志实锤：openwrt-fttr/fttr、/fiberhome-fsl、/h3c-fmcs、
+    #  /h3c-fmcs-firmware、/tyfza1-cane-fpga 各带自己的 Makefile）。
+    # 统一判据改为：目录存在 + 目录树内至少一个 Makefile，不再假设根 Makefile。
     FEEDLIST="$(./scripts/feeds list 2>/dev/null || true)"
     for d in rtl9617c-pon-control rtl9617c-wfo luci-app-fttr openwrt-fttr; do
-        [ -f "feeds/rtl9617c/$d/Makefile" ] \
-            || die "feeds/rtl9617c/$d/Makefile 不存在（submodule 没 init 或 feed 漂移）"
+        [ -d "feeds/rtl9617c/$d" ] \
+            || die "feeds/rtl9617c/$d 目录不存在（submodule 没 init 或 feed 漂移）"
+        [ -n "$(find "feeds/rtl9617c/$d" -maxdepth 2 -name Makefile -print -quit)" ] \
+            || die "feeds/rtl9617c/$d 内没有任何 Makefile（submodule 内容没拉下来？）"
     done
     for p in smartdns luci-app-smartdns; do
         printf '%s\n' "$FEEDLIST" | grep -qE "^${p}([[:space:]]|$)" \
