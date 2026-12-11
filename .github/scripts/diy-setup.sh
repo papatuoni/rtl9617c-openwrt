@@ -161,30 +161,13 @@ if [ "$DRY" != 1 ]; then
     ok=0
     for i in 1 2 3; do ./scripts/feeds install -a && { ok=1; break; }; warn "feeds install 第 $i 次失败"; sleep 10; done
     [ "$ok" = 1 ] || die "feeds install 三次失败"
-    # Q 修复：rtl9617c feed 的 4 个包都是 git submodule，feeds install 按"目录"建
-    # package/feeds/rtl9617c/<dir> 符号链接；而 ./scripts/feeds list 输出的是 Makefile
-    # 展开后的"包名"。wfo 新版 Makefile 只有 Package/rtl9617c-wfo-firmware 和
-    # KernelPackage/rtl9617c-wfo(=kmod-rtl9617c-wfo)，根本没有裸 rtl9617c-wfo 这一项，
-    # 拿目录名去 grep feeds list 会误杀。改成：submodule 包查 Makefile 文件，
-    # 普通包才查 feeds list 包名。
-    # R 修复：openwrt-fttr 是"聚合目录"，根下没有 Makefile，包在子目录里
-    # （feeds 收集日志实锤：openwrt-fttr/fttr、/fiberhome-fsl、/h3c-fmcs、
-    #  /h3c-fmcs-firmware、/tyfza1-cane-fpga 各带自己的 Makefile）。
-    # 统一判据改为：目录存在 + 目录树内至少一个 Makefile，不再假设根 Makefile。
-    FEEDLIST="$(./scripts/feeds list 2>/dev/null || true)"
+    # feeds 阶段只判 submodule 目录落地；包名交给 defconfig 后 .config 复核
     for d in rtl9617c-pon-control rtl9617c-wfo luci-app-fttr openwrt-fttr; do
-        [ -d "feeds/rtl9617c/$d" ] \
-            || die "feeds/rtl9617c/$d 目录不存在（submodule 没 init 或 feed 漂移）"
+        [ -d "feeds/rtl9617c/$d" ] || die "feeds/rtl9617c/$d 目录不存在"
         [ -n "$(find "feeds/rtl9617c/$d" -maxdepth 2 -name Makefile -print -quit)" ] \
-            || die "feeds/rtl9617c/$d 内没有任何 Makefile（submodule 内容没拉下来？）"
+            || die "feeds/rtl9617c/$d 内没有 Makefile"
     done
-    for p in smartdns luci-app-smartdns; do
-        printf '%s\n' "$FEEDLIST" | grep -qE "^${p}([[:space:]]|$)" \
-            || die "feeds 里看不到 $p（feeds install 没装全？）"
-    done
-    printf '%s\n' "$FEEDLIST" | grep -qE '^(kmod-rtl9617c-wfo|rtl9617c-wfo-firmware)([[:space:]]|$)' \
-        || warn "feeds list 未见 kmod-rtl9617c-wfo / rtl9617c-wfo-firmware（新版拆包，留意 defconfig）"
-    info "feeds 关键包可见性复核通过（6/6：目录 4 + 包名 2）"
+    info "feeds submodule 目录复核通过（4/4）"
 else
     info "DRY-RUN：跳过 feeds"
 fi
