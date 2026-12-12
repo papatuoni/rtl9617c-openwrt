@@ -92,6 +92,15 @@ jobs:
             automake autoconf texinfo nodejs npm \
             lld llvm
 
+          # 新上游 pe-offload 3.2.0 / wfo 裸机 MIPS-I 固件用 -Werror 由源码编译，
+          # README 要求 clang-18 系；22.04 自带 clang-14 会挂 pe-main.o
+          curl -fsSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 18
+          for t in clang-18 ld.lld-18 llvm-objcopy-18 llvm-objdump-18; do
+            command -v "$t" >/dev/null || { echo "::error::$t 缺失"; exit 1; }
+          done
+
           # rtl9617c-wfo 的 firmware/Makefile 从源码链接 pe-radio.bin，
           # 要求 PATH 里存在 clang / ld.lld / llvm-objcopy（候选名末尾为无版本号形式）。
           # GitHub runner 默认只装了 clang，缺 lld 与 llvm-objcopy。
