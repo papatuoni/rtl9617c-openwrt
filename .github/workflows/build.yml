@@ -143,8 +143,36 @@ jobs:
 
       - name: 编译
         run: |
-          make -j"$MAKE_JOBS" V=s
+          set -o pipefail
+          make -j"$MAKE_JOBS" V=s 2>&1 | tee build.log
           ccache -s || true
+
+      - name: 失败原因（自动摘要）
+        if: failure()
+        run: |
+          echo "## 编译失败原因" >> "$GITHUB_STEP_SUMMARY"
+          if [ ! -f build.log ]; then
+            echo "::error::build.log 不存在：失败发生在 DIY 落地或预下载阶段，看上面两步的日志"
+            echo 'build.log 未生成，失败发生在 DIY 落地 / 预下载阶段。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          grep -nE '\[FAIL\]|MISSING|ERROR: package|error\[E|error:|could not compile|undefined reference|fatal error|No such file or directory|\*\*\*|Process completed with exit code' build.log \
+            | grep -vE '\(ignored\)|for mod in|echo "ERROR: module|-- Installing:|\.rst|Broken pipe|printf: write error|WARNING: No feed|\[N/y/\?\]|\[Y/n/\?\]' \
+            | tail -40 > /tmp/fail.txt || true
+          if [ ! -s /tmp/fail.txt ]; then
+            echo "::error::未匹配到标准失败行，原样显示最后 40 行"
+            tail -40 build.log > /tmp/fail.txt
+          fi
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat /tmp/fail.txt >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r l; do echo "::error::$l"; done < /tmp/fail.txt
+          echo "=== 首个失败行的上下文 ==="
+          n=$(head -1 /tmp/fail.txt | cut -d: -f1)
+          case "$n" in ''|*[!0-9]*) n=0 ;; esac
+          if [ "$n" -gt 15 ]; then sed -n "$((n-15)),$((n+15))p" build.log; else sed -n '1,30p' build.log; fi
+          echo "=== 最后几条 [DIY] ==="
+          grep '\[DIY\]' build.log | tail -8 || true
 
       - name: 收集产物 + 硬校验 + SHA256
         run: |
