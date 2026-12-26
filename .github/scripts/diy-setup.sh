@@ -541,6 +541,12 @@ sed -i -e '/^CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE=/d' \
 printf '# CONFIG_PACKAGE_luci-app-turboacc_INCLUDE_NFT_FULLCONE is not set\n' >> .config
 
 if [ "$DRY" != 1 ]; then
+    # taurus 改名后：index 生成时 submodule 还没 init，FTTR 两包没进 index
+    ./scripts/feeds update -i rtl9617c || ./scripts/feeds update -a || die "rtl9617c index 重建失败"
+    ./scripts/feeds install -a || die "重建 index 后 feeds install 失败"
+    grep -q '^CONFIG_FTTR_PLATFORM_TIANYI_TYFZA1=y' .config || printf 'CONFIG_FTTR_PLATFORM_TIANYI_TYFZA1=y\n' >> .config
+    grep -q '^CONFIG_PACKAGE_openwrt-fttr=y' .config || printf 'CONFIG_PACKAGE_openwrt-fttr=y\n' >> .config
+    info "FTTR 包索引与平台开关已就位"
     info "make defconfig"
     make defconfig
     grep -q '^CONFIG_TARGET_taurus_generic_DEVICE_tianyi_tyfza1_2p5g=y' .config || \

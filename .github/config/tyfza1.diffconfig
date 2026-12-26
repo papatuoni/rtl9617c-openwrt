@@ -56,3 +56,7 @@ CONFIG_PACKAGE_luci-app-vantage=y
 # 依赖自动带入：openwrt-fttr(Rust fttrd/fttrctl) + kmod-tyfza1-cane-fpga
 # 在 TARGET_rtl9617c 下 FTTR_PLATFORM_TIANYI_TYFZA1 默认 y，无需手写平台开关
 CONFIG_PACKAGE_luci-app-fttr=y
+
+# taurus 改名后显式带平台后端，避免 choice 首轮不选
+CONFIG_FTTR_PLATFORM_TIANYI_TYFZA1=y
+CONFIG_PACKAGE_openwrt-fttr=y
