@@ -321,6 +321,11 @@ PYEOF
             cp -r /tmp/imm-bg/devel/rust-bindgen package/tyfza1-extra/devel/
             sed -i 's|include ../../lang/rust/rust-host-build.mk|include $(TOPDIR)/feeds/packages/lang/rust/rust-host-build.mk|' \
                 package/tyfza1-extra/devel/rust-bindgen/Makefile
+            # 主树 cargo-vendor-github 会 fallback 本地生成 vendor 包，
+            # 但 ImmortalWrt 的 PKG_HASH 只对它自己工具链产物成立，置 skip 让生成通过
+            sed -i 's|^PKG_HASH:=.*|PKG_HASH:=skip|' package/tyfza1-extra/devel/rust-bindgen/Makefile
+            grep -q '^PKG_HASH:=skip' package/tyfza1-extra/devel/rust-bindgen/Makefile \
+                || die "rust-bindgen PKG_HASH 改写失败"
             info "已补 rust-bindgen"
         else
             warn "取 rust-bindgen 失败，smartdns-ui 后端可能编不过"
