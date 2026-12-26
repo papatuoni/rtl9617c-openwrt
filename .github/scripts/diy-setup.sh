@@ -544,9 +544,19 @@ if [ "$DRY" != 1 ]; then
     # taurus 改名后：index 生成时 submodule 还没 init，FTTR 两包没进 index
     ./scripts/feeds update -i rtl9617c || ./scripts/feeds update -a || die "rtl9617c index 重建失败"
     ./scripts/feeds install -a || die "重建 index 后 feeds install 失败"
-    grep -q '^CONFIG_FTTR_PLATFORM_TIANYI_TYFZA1=y' .config || printf 'CONFIG_FTTR_PLATFORM_TIANYI_TYFZA1=y\n' >> .config
-    grep -q '^CONFIG_PACKAGE_openwrt-fttr=y' .config || printf 'CONFIG_PACKAGE_openwrt-fttr=y\n' >> .config
-    info "FTTR 包索引与平台开关已就位"
+    FTTR_MK="$(find feeds/rtl9617c/openwrt-fttr -maxdepth 2 -path '*/fttr/Makefile' -print -quit)"
+    if [ -n "$FTTR_MK" ] && grep -q '^[[:space:]]*choice$' "$FTTR_MK"; then
+        sed -i \
+          -e '/^[[:space:]]*choice$/,/^[[:space:]]*config FTTR_PLATFORM_H3C_HM2004_DU$/{/^[[:space:]]*depends on PACKAGE_openwrt-fttr$/d;}' \
+          -e '/^[[:space:]]*choice$/d' \
+          -e '/^[[:space:]]*endchoice$/d' \
+          -e '/^[[:space:]]*prompt "FTTR platform backend"$/d' \
+          -e '/^[[:space:]]*default FTTR_PLATFORM_/{N;d;}' \
+          "$FTTR_MK"
+        sed -i '/^[[:space:]]*depends on TARGET_taurus || TARGET_rtl9617c$/a\    default y' "$FTTR_MK"
+        info "openwrt-fttr config: 已拆 choice 环（TIANYI 平台 default y）"
+    fi
+    info "FTTR 包索引已重建 / choice 环已处理"
     info "make defconfig"
     make defconfig
     grep -q '^CONFIG_TARGET_taurus_generic_DEVICE_tianyi_tyfza1_2p5g=y' .config || \
