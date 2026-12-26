@@ -556,9 +556,29 @@ if [ "$DRY" != 1 ]; then
         sed -i '/^[[:space:]]*depends on TARGET_taurus || TARGET_rtl9617c$/a\    default y' "$FTTR_MK"
         info "openwrt-fttr config: 已拆 choice 环（TIANYI 平台 default y）"
     fi
+    # FTTR 三件套显式挂进 package/：feeds install -a 对聚合目录链接名不稳定
+    mkdir -p package/tyfza1-fttr
+    for pair in "luci-app-fttr:feeds/rtl9617c/luci-app-fttr" \
+                "openwrt-fttr:feeds/rtl9617c/openwrt-fttr/fttr" \
+                "tyfza1-cane-fpga:feeds/rtl9617c/openwrt-fttr/tyfza1-cane-fpga"; do
+        n="${pair%%:*}"; d="${pair#*:}"
+        [ -f "$d/Makefile" ] || die "$d/Makefile 不存在"
+        rm -rf "package/tyfza1-fttr/$n"
+        ln -s "$(pwd)/$d" "package/tyfza1-fttr/$n"
+    done
+    rm -f package/feeds/rtl9617c/luci-app-fttr \
+          package/feeds/rtl9617c/fttr \
+          package/feeds/rtl9617c/tyfza1-cane-fpga
+    info "FTTR 三件套已挂进 package/（绕开 feeds index 链接名）"
     info "FTTR 包索引已重建 / choice 环已处理"
     info "make defconfig"
     make defconfig
+    if ! grep -q '^CONFIG_PACKAGE_luci-app-fttr=y' .config; then
+        warn "defconfig 未选中 luci-app-fttr，自动诊断："
+        ./scripts/feeds list 2>/dev/null | grep -i fttr || warn "feeds list 里没有 fttr 包"
+        grep -n 'PACKAGE_luci-app-fttr\|PACKAGE_openwrt-fttr' tmp/.config-package.in | head -10 \
+            || warn "tmp/.config-package.in 里没有 fttr 符号"
+    fi
     grep -q '^CONFIG_TARGET_taurus_generic_DEVICE_tianyi_tyfza1_2p5g=y' .config || \
         die "device 没选中（写错机型 / 4GE 版？）"
     MISS=0
