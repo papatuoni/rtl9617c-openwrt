@@ -569,6 +569,13 @@ if [ "$DRY" != 1 ]; then
     rm -f package/feeds/rtl9617c/luci-app-fttr \
           package/feeds/rtl9617c/fttr \
           package/feeds/rtl9617c/tyfza1-cane-fpga
+    if [ -n "$FTTR_MK" ]; then
+        sed -i 's/^\([[:space:]]*DEPENDS:=\)\$(RUST_ARCH_DEPENDS) /\1/' "$FTTR_MK"
+        if grep -q '\$(RUST_ARCH_DEPENDS)' "$FTTR_MK"; then
+            die "RUST_ARCH_DEPENDS 未去掉（Makefile 格式变了？）"
+        fi
+        info "openwrt-fttr DEPENDS 已去 @USE_RUST_TOOLCHAIN gate"
+    fi
     info "FTTR 三件套已挂进 package/（绕开 feeds index 链接名）"
     info "FTTR 包索引已重建 / choice 环已处理"
     info "make defconfig"
