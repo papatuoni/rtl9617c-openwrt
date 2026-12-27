@@ -226,6 +226,16 @@ if [ "$DRY" != 1 ]; then
         if grep -qE 'STAGING_DIR_HOST(PKG)?.*cargo' "$PON_MK"; then
             info "pon-control 已切 OpenWrt 自带 cargo（rustup 段变为冗余但无害）"
         fi
+
+        # taurus 新上游第 8 行优先 staging_dir cargo，但主树 rust 工具链未启用，
+        # 其 sysroot 无 aarch64-unknown-linux-musl std → E0463。强制走 rustup。
+        sed -i 's|^RTL9617C_CARGO?=.*|RTL9617C_CARGO?=$(firstword $(wildcard $(HOME)/.cargo/bin/cargo) $(shell command -v cargo 2>/dev/null))|' "$PON_MK"
+        grep -qF 'RTL9617C_CARGO?=$(firstword $(wildcard $(HOME)/.cargo/bin/cargo)' "$PON_MK" \
+            || die "pon-control cargo 改写失败（Makefile 结构变了）"
+        RS="$("$HOME/.cargo/bin/rustc" --print sysroot 2>/dev/null || true)"
+        [ -d "$RS/lib/rustlib/aarch64-unknown-linux-musl" ] \
+            || die "rustup rustc 缺 aarch64-unknown-linux-musl std（E0463 会复现）"
+        info "pon-control: cargo 已强制 rustup（目标 std 已就位）"
     else
         warn "未找到 $PON_MK（feeds install 结构变了？）"
     fi
