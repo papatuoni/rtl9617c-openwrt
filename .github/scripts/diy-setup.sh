@@ -169,6 +169,19 @@ if [ "$DRY" != 1 ]; then
     git -C "$FTTR_DIR" checkout --detach FETCH_HEAD || die "openwrt-fttr checkout 失败"
     [ -f "$FTTR_DIR/fttr/Makefile" ] || die "fork 里没有 fttr/Makefile（目录结构变了）"
     info "openwrt-fttr 已切 papatuoni fork @ $FTTR_BRANCH ($(git -C "$FTTR_DIR" rev-parse --short HEAD))"
+    # 主树 taurus 头 / mac80211 patch 是 WFO ABI 0x00010001，feed main 已升 0x00010002；
+    # -idirafter 优先级低于内核 -I，wfo.c 命中主树旧头 → has no member + -Werror。
+    # 锁回与主树头逐字节一致的 e15ee03，其余 submodule 不动。
+    WFO_DIR="feeds/rtl9617c/rtl9617c-wfo"
+    WFO_ABI_SHA="e15ee039ce667903a014fb9c1608f4317dcb9198"
+    git -C "$WFO_DIR" rev-parse --git-dir >/dev/null 2>&1 || die "$WFO_DIR 不是 git 仓库"
+    git -C "$WFO_DIR" cat-file -e "$WFO_ABI_SHA^{commit}" 2>/dev/null \
+        || git -C "$WFO_DIR" fetch --depth 1 origin "$WFO_ABI_SHA" \
+        || die "wfo submodule 取不到 $WFO_ABI_SHA"
+    git -C "$WFO_DIR" checkout --detach "$WFO_ABI_SHA" || die "wfo checkout 失败"
+    grep -q '0x00010001U' "$WFO_DIR/include/linux/rtl9617c-wfo.h" \
+        || die "wfo ABI 不是 0x00010001（与主树不匹配）"
+    info "rtl9617c-wfo 已锁 ABI 0x00010001（e15ee03），与主树 mac80211 patch 匹配"
     ok=0
     for i in 1 2 3; do ./scripts/feeds install -a && { ok=1; break; }; warn "feeds install 第 $i 次失败"; sleep 10; done
     [ "$ok" = 1 ] || die "feeds install 三次失败"
