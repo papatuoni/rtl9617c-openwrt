@@ -39,7 +39,7 @@ on:
         default: '1'
 
 concurrency:
-  group: tyfza1-diy-${{ github.ref }}
+  group: tyfza1-diy
   cancel-in-progress: true
 
 permissions:
@@ -48,7 +48,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 420
+    timeout-minutes: 330
     env:
       TZ: Asia/Shanghai
       MAKE_JOBS: ${{ github.event.inputs.jobs || '4' }}
@@ -128,6 +128,29 @@ jobs:
       - name: DIY 落地（6 类插件 / 网络口径 / 包复核）
         run: bash .github/scripts/diy-setup.sh 2>&1 | tee diy.log
 
+      - name: 编译前硬预检（gate 提前，不烧 4 小时）
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+          W=$(find feeds/rtl9617c/rtl9617c-wfo -name rtl9617c-wfo.h -print -quit)
+          M=target/linux/taurus/files-6.18/include/linux/rtl9617c-wfo.h
+          [ -n "$W" ] && [ -f "$M" ] && cmp -s "$W" "$M" \
+            || fail "wfo 头与主树头不一致（ABI 错配会 -Werror 挂 wfo.o）"
+          grep -q '^PKG_HASH:=skip' package/tyfza1-extra/devel/rust-bindgen/Makefile \
+            || fail "rust-bindgen PKG_HASH 未置 skip（镜像 404 + Hash mismatch）"
+          P=feeds/rtl9617c/rtl9617c-pon-control/Makefile
+          grep -qF '$(HOME)/.cargo/bin/cargo' "$P" \
+            || fail "pon-control 未强制 rustup cargo（E0463 会复现）"
+          RS=$("$HOME/.cargo/bin/rustc" --print sysroot)
+          [ -d "$RS/lib/rustlib/aarch64-unknown-linux-musl" ] \
+            || fail "rustup 缺 aarch64-unknown-linux-musl std"
+          F=feeds/rtl9617c/openwrt-fttr/fttr/Makefile
+          if grep -qE '^[[:space:]]*DEPENDS:=.*\$\((RUST_PKG_DEPENDS|RUST_ARCH_DEPENDS)\)' "$F"; then
+            fail "openwrt-fttr DEPENDS 仍含 rust gate（luci-app-fttr 会被 defconfig 丢掉）"
+          fi
+          grep -q 'TARGET_taurus || TARGET_rtl9617c' "$F" || fail "FTTR 缺 taurus 适配"
+          echo "::notice::预检通过：wfo ABI / rust-bindgen / pon-control std / FTTR gate 全部就位"
+
       - name: 预下载源码包
         run: |
           # smartdns-webui 的 git 快照在 OpenWrt 镜像上偶发 404/403，重试三次再降 -j1
@@ -142,6 +165,7 @@ jobs:
           fi
 
       - name: 编译
+        timeout-minutes: 300
         run: |
           set -o pipefail
           make -j"$MAKE_JOBS" V=s 2>&1 | tee build.log
