@@ -158,6 +158,17 @@ if [ "$DRY" != 1 ]; then
     if [ -f feeds/rtl9617c/.gitmodules ]; then
         git -C feeds/rtl9617c submodule update --init --recursive || die "rtl9617c feed submodule 拉取失败：luci-app-fttr / openwrt-fttr 不会被 feeds 看到"
     fi
+    # openwrt-fttr 换成 papatuoni/openwrt-fttr @ feat/k662d-tianyi-adaptation
+    FTTR_REPO="https://github.com/papatuoni/openwrt-fttr.git"
+    FTTR_BRANCH="feat/k662d-tianyi-adaptation"
+    FTTR_DIR="feeds/rtl9617c/openwrt-fttr"
+    [ -d "$FTTR_DIR" ] || die "$FTTR_DIR 不存在（submodule 没 init）"
+    git -C "$FTTR_DIR" remote set-url origin "$FTTR_REPO" || die "openwrt-fttr remote 改不了"
+    for i in 1 2 3; do git -C "$FTTR_DIR" fetch --depth 1 origin "$FTTR_BRANCH" && break; sleep 5; done
+    git -C "$FTTR_DIR" cat-file -e FETCH_HEAD 2>/dev/null || die "openwrt-fttr fetch 失败"
+    git -C "$FTTR_DIR" checkout --detach FETCH_HEAD || die "openwrt-fttr checkout 失败"
+    [ -f "$FTTR_DIR/fttr/Makefile" ] || die "fork 里没有 fttr/Makefile（目录结构变了）"
+    info "openwrt-fttr 已切 papatuoni fork @ $FTTR_BRANCH ($(git -C "$FTTR_DIR" rev-parse --short HEAD))"
     ok=0
     for i in 1 2 3; do ./scripts/feeds install -a && { ok=1; break; }; warn "feeds install 第 $i 次失败"; sleep 10; done
     [ "$ok" = 1 ] || die "feeds install 三次失败"
@@ -560,6 +571,24 @@ if [ "$DRY" != 1 ]; then
     ./scripts/feeds update -i rtl9617c || ./scripts/feeds update -a || die "rtl9617c index 重建失败"
     ./scripts/feeds install -a || die "重建 index 后 feeds install 失败"
     FTTR_MK="$(find feeds/rtl9617c/openwrt-fttr -maxdepth 2 -path '*/fttr/Makefile' -print -quit)"
+    # fork 分支基于 LazuliKao 主线，没有 taurus 改名适配，逐项补回（与旧 feed 版一致）
+    if [ -n "$FTTR_MK" ]; then
+        sed -i \
+          -e 's#^\([[:space:]]*depends on \)TARGET_rtl9617c$#\1TARGET_taurus || TARGET_rtl9617c#' \
+          -e 's#^\([[:space:]]*if \)TARGET_rtl9617c$#\1TARGET_taurus || TARGET_rtl9617c#' \
+          -e 's#^\([[:space:]]*DEPENDS:=\)\$(RUST_PKG_DEPENDS) #\1#' \
+          -e 's#^ifneq ($(wildcard $(INCLUDE_DIR)/rust-package.mk),)#ifeq (1,0)#' \
+          "$FTTR_MK"
+        grep -q 'TARGET_taurus || TARGET_rtl9617c' "$FTTR_MK" || die "fork fttr/Makefile taurus 适配失败"
+        grep -q '^ifeq (1,0)' "$FTTR_MK" || die "fork fttr/Makefile rust 路径适配失败"
+        [ -f feeds/packages/lang/rust/rust-package.mk ] || die "feeds/packages/lang/rust/rust-package.mk 不存在（packages feed 没装全）"
+    fi
+    FPGA_MK="feeds/rtl9617c/openwrt-fttr/tyfza1-cane-fpga/Makefile"
+    if [ -f "$FPGA_MK" ]; then
+        sed -i 's#^\([[:space:]]*\)DEPENDS:=@TARGET_rtl9617c$#\1DEPENDS:=@(TARGET_taurus||TARGET_rtl9617c)#' "$FPGA_MK"
+        grep -q '@(TARGET_taurus||TARGET_rtl9617c)' "$FPGA_MK" || die "tyfza1-cane-fpga taurus 适配失败"
+        info "fork FTTR 已补回 taurus 改名适配（平台 choice / rust 路径 / FPGA kmod）"
+    fi
     if [ -n "$FTTR_MK" ] && grep -q '^[[:space:]]*choice$' "$FTTR_MK"; then
         sed -i \
           -e '/^[[:space:]]*choice$/,/^[[:space:]]*config FTTR_PLATFORM_H3C_HM2004_DU$/{/^[[:space:]]*depends on PACKAGE_openwrt-fttr$/d;}' \
@@ -586,10 +615,10 @@ if [ "$DRY" != 1 ]; then
           package/feeds/rtl9617c/tyfza1-cane-fpga
     if [ -n "$FTTR_MK" ]; then
         sed -i 's/^\([[:space:]]*DEPENDS:=\)\$(RUST_ARCH_DEPENDS) /\1/' "$FTTR_MK"
-        if grep -q '\$(RUST_ARCH_DEPENDS)' "$FTTR_MK"; then
-            die "RUST_ARCH_DEPENDS 未去掉（Makefile 格式变了？）"
+        if grep -qE '^[[:space:]]*DEPENDS:=.*\$\((RUST_PKG_DEPENDS|RUST_ARCH_DEPENDS)\)' "$FTTR_MK"; then
+            die "openwrt-fttr DEPENDS 仍含 rust gate（@USE_RUST_TOOLCHAIN 会让包被 defconfig 丢掉）"
         fi
-        info "openwrt-fttr DEPENDS 已去 @USE_RUST_TOOLCHAIN gate"
+        info "openwrt-fttr DEPENDS 无 rust gate（taurus 下不触发 @USE_RUST_TOOLCHAIN）"
     fi
     info "FTTR 三件套已挂进 package/（绕开 feeds index 链接名）"
     info "FTTR 包索引已重建 / choice 环已处理"
