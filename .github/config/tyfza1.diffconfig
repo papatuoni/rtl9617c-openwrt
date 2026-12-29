@@ -5,6 +5,13 @@ CONFIG_TARGET_taurus_generic=y
 CONFIG_TARGET_taurus_generic_DEVICE_tianyi_tyfza1_2p5g=y
 CONFIG_CCACHE=y
 CONFIG_LUCI_LANG_zh_Hans=y
+CONFIG_PACKAGE_luci-app-rtl9617c-pe=y
+CONFIG_PACKAGE_luci-app-rtl9617c-pon=y
+CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2=y
+# CONFIG_PACKAGE_luci-app-rtl9617c-qos-v2_WITH_DPI is not set
+CONFIG_PACKAGE_luci-app-rtl9617c-iptv-v2=y
+CONFIG_PACKAGE_luci-app-rtl9617c-multiwan=y
+
 # P 适配：新上游 image/Makefile 的 COMMON_PACKAGES 只剩 3 个，ip-full 不再内置，必须显式选中
 CONFIG_PACKAGE_dnsmasq-full=y
 # CONFIG_PACKAGE_dnsmasq is not set
