@@ -158,6 +158,18 @@ if [ "$DRY" != 1 ]; then
     if [ -f feeds/rtl9617c/.gitmodules ]; then
         git -C feeds/rtl9617c submodule update --init --recursive || die "rtl9617c feed submodule 拉取失败：luci-app-fttr / openwrt-fttr 不会被 feeds 看到"
     fi
+    # luci-app-fttr 换 papatuoni fork @ package（radio 缺 rmempty 的源码修复）
+    LUCI_FTTR_DIR="feeds/rtl9617c/luci-app-fttr"
+    LUCI_FTTR_REPO="https://github.com/papatuoni/luci-app-rtl9617c-fttr.git"
+    [ -d "$LUCI_FTTR_DIR" ] || die "$LUCI_FTTR_DIR 不存在（submodule 没 init）"
+    git -C "$LUCI_FTTR_DIR" remote set-url origin "$LUCI_FTTR_REPO" || die "luci-app-fttr remote 改不了"
+    for i in 1 2 3; do git -C "$LUCI_FTTR_DIR" fetch --depth 1 origin package && break; sleep 5; done
+    git -C "$LUCI_FTTR_DIR" cat-file -e FETCH_HEAD 2>/dev/null || die "luci-app-fttr fetch 失败"
+    git -C "$LUCI_FTTR_DIR" checkout --detach FETCH_HEAD || die "luci-app-fttr checkout 失败"
+    grep -qF "o.default = '2g'; o.rmempty = false;" \
+        "$LUCI_FTTR_DIR/htdocs/luci-static/resources/view/fttr/config.js" \
+        || die "luci-app-fttr fork 缺 radio rmempty 修复"
+    info "luci-app-fttr 已切 papatuoni fork @ package（radio rmempty 修复就位）"
     # openwrt-fttr 换成 papatuoni/openwrt-fttr @ feat/k662d-tianyi-adaptation
     FTTR_REPO="https://github.com/papatuoni/openwrt-fttr.git"
     FTTR_BRANCH="feat/k662d-tianyi-adaptation"
